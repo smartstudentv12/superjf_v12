@@ -1,6 +1,6 @@
-# SMART STUDENT WEB v10 – Plataforma Integral de Gestión Estudiantil (Actualizado)
+# SMART STUDENT WEB v11 – Plataforma Integral de Gestión Estudiantil (Actualizado)
 
-Versión v10 consolidada con asistencia unificada, notificaciones dinámicas, IA integrada y utilidades de exportación/importación. Este README refleja el estado real del proyecto en esta rama.
+Versión v11 consolidada con mejoras en el panel de calificaciones, filtrado por sección optimizado, asistencia unificada, notificaciones dinámicas, IA integrada y utilidades de exportación/importación. Este README refleja el estado real del proyecto en esta rama.
 
 ## 🚀 Resumen
 - Framework: Next.js 15.4.1 (React 18 + TypeScript)
@@ -18,9 +18,18 @@ Versión v10 consolidada con asistencia unificada, notificaciones dinámicas, IA
 - typecheck: tsc --noEmit
 - genkit:dev / genkit:watch (desarrollo de flujos IA)
 
+## 📊 Mejoras en Calificaciones (v11)
+- **Panel Pendientes optimizado**: Filtrado correcto por sección específica (ej: 4º Básico A)
+- **Detección robusta de sección**: Extrae sección desde títulos con patrones " - A" y "(A)"
+- **Eliminación de UUIDs**: Muestra nombres legibles en lugar de códigos técnicos
+- **Mapeo curso-sección inteligente**: Heurísticas mejoradas para derivar sección automáticamente
+- **Fallback para sección única**: Usa automáticamente la sección visible cuando hay una sola opción
+- **Compatibilidad acento-insensible**: Comparaciones normalizadas para nombres con acentos
+
 ## 🧭 Estructura clave
 - src/app/dashboard/
   - asistencia/page.tsx → módulo de asistencia unificada (por curso-sección)
+  - calificaciones/page.tsx → módulo de calificaciones con panel de pendientes mejorado (v11)
   - evaluacion/, tareas/, comunicaciones/, gestion-usuarios/, etc.
   - page.tsx → dashboard con burbujas y campana sincronizadas
 - src/components/common/notifications-panel.tsx → panel de notificaciones (campana)
@@ -105,18 +114,32 @@ npm run dev
 - Si colores no aplican: revisa `ui-colors.ts` (evitar clases Tailwind no listadas).
 - Si la campana no actualiza: verificar listeners a `storage`, `taskNotificationsUpdated`, `notificationsUpdated`.
 
-## 🔄 Migración desde v9 (guía breve)
-1) Exporta datos desde v9 (si aplica)
-2) Actualiza código a v10 (este repo)
+## 🔄 Migración desde v10 (guía breve)
+1) Exporta datos desde v10 (si aplica)
+2) Actualiza código a v11 (este repo)
 3) Importa backup desde Gestión de Usuarios
 4) Verifica claves compuestas curso-sección en asistencia y tareas
+5) **Nuevo**: Panel de calificaciones pendientes ahora filtra correctamente por sección
+
+## 📈 Historial de Versiones
+### v11 (Agosto 2025)
+- ✅ Corrección de filtrado en panel "Pendientes de Calificación"
+- ✅ Eliminación de UUIDs en etiquetas de curso-sección
+- ✅ Detección robusta de sección desde títulos de tareas/evaluaciones
+- ✅ Heurísticas mejoradas para mapeo automático curso-sección
+- ✅ Fallbacks inteligentes para sección única visible
+
+### v10 (Versión anterior)
+- ✅ Asistencia unificada con notificaciones dinámicas
+- ✅ IA integrada (Genkit + Gemini)
+- ✅ Sistema de exportación/importación robusto
 
 ## � Créditos y alcance
 - Autoría original: Felipe (superjf)
 - Uso interno/educativo; ajusta licencia si publicarás.
 
 ---
-Este documento sustituye README_v10.md de plantilla y referencia las rutas reales del código para operar y depurar v10.
+Este documento sustituye README_v10.md de plantilla y referencia las rutas reales del código para operar y depurar v11.
   - **Evaluaciones Completadas**: Morado claro 💜
 
 ### 🔍 Análisis Inteligente
