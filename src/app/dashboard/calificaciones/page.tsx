@@ -1050,6 +1050,20 @@ export default function GradesPage() {
           }
         }
       }
+      // 🆕 Refuerzo: si ya hay una sección derivada pero NO coincide con la seleccionada,
+      // y el título de la tarea/evaluación contiene explícitamente la letra de la sección seleccionada (" - A" o "(A)"),
+      // entonces forzar la sección seleccionada para que no se pierda del panel.
+      if (sid && selectedSectionId && sid !== selectedSectionId) {
+        try {
+          const selSec = sections.find(s => String(s.id) === String(selectedSectionId));
+          const letter = selSec?.name ? String(selSec.name).toUpperCase() : null;
+          if (letter) {
+            const t = String((task as any).title || '');
+            const hasLetter = new RegExp(`\\s-\\s${letter}$`).test(t) || new RegExp(`\\(${letter}\\)$`).test(t);
+            if (hasLetter) sid = String(selectedSectionId);
+          }
+        } catch {/* ignore */}
+      }
       if (comboSectionId !== 'all' && sid && sid !== comboSectionId) return false;
       if (cascadeSectionId && sid && sid !== cascadeSectionId) return false;
       if (cascadeCourseId && courseId && courseId !== cascadeCourseId) return false;
@@ -1830,8 +1844,19 @@ export default function GradesPage() {
                     if (idx >= 0) computedN = idx + 1;
                   }
                   // Determinar etiqueta Curso/Sección con múltiples estrategias
+                  // Prioridad 1: si logramos resolver la sección (resolvedSectionId), usar siempre "Curso Sección".
                   let courseSectionLabel = '';
                   try {
+                    if (resolvedSectionId) {
+                      const sec = secs.find(s => String(s.id) === String(resolvedSectionId));
+                      if (sec) {
+                        const courseObj = crs.find(c => String(c.id) === String(sec.courseId));
+                        courseSectionLabel = `${courseObj?.name || ''} ${sec.name}`.trim();
+                      }
+                    }
+                    if (courseSectionLabel) {
+                      // Ya determinado por sección resuelta; saltar otras heurísticas
+                    } else {
                     if (task.sectionId) {
                       const sec = secs.find(s => String(s.id) === String(task.sectionId));
                       if (sec) {
@@ -1865,7 +1890,7 @@ export default function GradesPage() {
                       }
                     }
                     // Mejora: si aún no tenemos sección (ej. muestra solo "4to Básico") intentar extraer la letra desde el título: " - B" o " (B)"
-                    if (courseSectionLabel && courseSectionLabel.split(/\s+/).length <= 2 && !/[A-Z]$/.test(courseSectionLabel) ) {
+                    if (!resolvedSectionId && courseSectionLabel && courseSectionLabel.split(/\s+/).length <= 2 && !/[A-Z]$/.test(courseSectionLabel) ) {
                       const sectionFromTitle = (() => {
                         const t = String(task.title || '');
                         const dashMatch = t.match(/\s-\s([A-ZÑ])$/); // " - B"
@@ -1875,8 +1900,9 @@ export default function GradesPage() {
                         return null;
                       })();
                       if (sectionFromTitle) {
-                        // Verificar que exista una sección con esa letra para el curso inferido
-                        const courseObj = crs.find(c => courseSectionLabel.toLowerCase().includes(String(c.name||'').toLowerCase()));
+                        // Verificar que exista una sección con esa letra para el curso inferido (comparación acento-insensible)
+                        const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+                        const courseObj = crs.find(c => norm(courseSectionLabel).includes(norm(String(c.name||''))));
                         if (courseObj) {
                           const sec = secs.find(s => String(s.courseId) === String(courseObj.id) && String(s.name).toUpperCase() === sectionFromTitle);
                           if (sec) {
@@ -1885,12 +1911,43 @@ export default function GradesPage() {
                         }
                       }
                     }
-                    // Fallback: usar task.course solo si no parece un UUID/código
+                    // Fallback adicional: si no tenemos label aún y solo hay UNA sección visible en el panel, usarla
+                    if (!courseSectionLabel) {
+                      const onlyVisible = (() => { const list = Array.from(visibleSectionIds); return list.length === 1 ? list[0] : null; })();
+                      if (onlyVisible) {
+                        const sec = secs.find(s => String(s.id) === String(onlyVisible));
+                        if (sec) {
+                          const courseObj = crs.find(c => String(c.id) === String(sec.courseId));
+                          courseSectionLabel = `${courseObj?.name || ''} ${sec.name}`.trim();
+                        }
+                      }
+                    }
+                    // Fallback: usar task.course como texto solo si no parece un UUID/código.
+                    // Si parece un UUID, intentar mapearlo a nombre de curso.
                     if (!courseSectionLabel) {
                       const maybe = String(task.course || '');
-                      if (maybe && !isUuidLike(maybe)) courseSectionLabel = maybe;
+                      if (maybe) {
+                        if (!isUuidLike(maybe)) {
+                          courseSectionLabel = maybe;
+                        } else {
+                          const byCourseId = crs.find(c => String(c.id) === maybe);
+                          if (byCourseId) courseSectionLabel = String(byCourseId.name || '');
+                        }
+                      }
+                    }
                     }
                   } catch {}
+                  // Protección adicional al render: construir un label seguro
+                  const displayCourse = (() => {
+                    if (courseSectionLabel) return courseSectionLabel;
+                    const maybe = String(task.course || '');
+                    if (!maybe) return '—';
+                    if (isUuidLike(maybe)) {
+                      const byCourseId = crs.find(c => String(c.id) === maybe);
+                      return String(byCourseId?.name || '—');
+                    }
+                    return maybe;
+                  })();
                   const colorWrap = task.taskType === 'evaluacion'
                     ? { ring: 'border-purple-200 dark:border-purple-700', bg: 'bg-purple-50 dark:bg-purple-900/20', tag: 'text-purple-700 dark:text-purple-300', icon: '📊', title: 'Evaluación' }
                     : task.taskType === 'prueba'
@@ -1907,7 +1964,7 @@ export default function GradesPage() {
                             <span className="mr-1">{colorWrap.icon}</span>{colorWrap.title}: {task.title}
                           </div>
                           <div className="text-sm text-gray-600 dark:text-gray-400">
-                            {task.subject} • {courseSectionLabel || task.course || '—'} • {formatDate(task.createdAt)}
+                            {task.subject} • {displayCourse} • {formatDate(task.createdAt)}
                           </div>
                           <div className="text-xs text-gray-500 dark:text-gray-500">
                             {task.assignedTo === 'course' ? 'Todo el curso' : `${task.assignedStudentIds?.length || 0} estudiante(s) específico(s)`}
