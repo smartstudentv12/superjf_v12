@@ -59,6 +59,26 @@ function crearExportacionCompleta() {
         // NUEVA SECCIÓN: Configuración de asignaciones dinámicas
         assignmentConfiguration: configuracionAsignaciones,
         
+        // NUEVO: Configuraciones de calendario admin por año y semestres globales
+        calendarConfigs: (() => {
+            const configs = {};
+            try {
+                for (let i = 0; i < localStorage.length; i++) {
+                    const key = localStorage.key(i);
+                    if (key && key.startsWith('admin-calendar-')) {
+                        const year = key.replace('admin-calendar-', '');
+                        const raw = localStorage.getItem(key);
+                        if (!raw) continue;
+                        try { configs[year] = JSON.parse(raw); } catch { configs[year] = raw; }
+                    }
+                }
+            } catch (e) { /* ignore */ }
+            return configs;
+        })(),
+        semesters: (() => {
+            try { return JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'); } catch { return null; }
+        })(),
+        
         // Metadatos de la exportación
         exportMetadata: {
             version: '2.0',
@@ -111,6 +131,33 @@ function aplicarConfiguracionDesdeBBDD(datosImportados) {
         localStorage.setItem('smart-student-communications', JSON.stringify(datosImportados.communications));
         console.log(`✅ Comunicaciones importadas: ${datosImportados.communications.length}`);
     }
+
+    // Restaurar configuraciones de calendario por año si existen
+    try {
+        const calendarConfigs = datosImportados.calendarConfigs;
+        if (calendarConfigs && typeof calendarConfigs === 'object') {
+            let restored = 0;
+            Object.entries(calendarConfigs).forEach(([year, cfg]) => {
+                try {
+                    const y = String(year).trim();
+                    if (!/^[0-9]{4}$/.test(y)) return;
+                    const key = `admin-calendar-${y}`;
+                    const value = typeof cfg === 'string' ? cfg : JSON.stringify(cfg);
+                    localStorage.setItem(key, value);
+                    restored++;
+                } catch {}
+            });
+            console.log(`✅ Calendarios restaurados: ${restored}`);
+        }
+    } catch (e) { /* ignore */ }
+
+    // Restaurar semestres globales
+    try {
+        if (datosImportados.semesters) {
+            localStorage.setItem('smart-student-semesters', JSON.stringify(datosImportados.semesters));
+            console.log('✅ Semestres globales restaurados');
+        }
+    } catch (e) { /* ignore */ }
 }
 
 // Función para aplicar asignaciones dinámicas basadas en configuración

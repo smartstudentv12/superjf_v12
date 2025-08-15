@@ -78,12 +78,33 @@
             const comentariosTarea = JSON.parse(localStorage.getItem('smart-student-task-comments') || '[]');
             const notificacionesTarea = JSON.parse(localStorage.getItem('smart-student-task-notifications') || '[]');
             const evaluaciones = JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]');
-            const resultadosEvaluacion = JSON.parse(localStorage.getItem('smart-student-evaluation-results') || '[]');
+            // Notas/resultados de evaluaciones NO deben exportarse
+            const resultadosEvaluacion = [];
             const asistencia = JSON.parse(localStorage.getItem('smart-student-attendance') || '[]');
+            // Semestres académicos (globales)
+            let semesters = null;
+            try { semesters = JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'); } catch { semesters = null; }
 
             // NUEVO: Pruebas creadas por profesores (almacenadas por usuario)
             const pruebasPorUsuario = recolectarPruebasPorUsuario();
             const totalPruebas = Object.values(pruebasPorUsuario).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+
+            // NUEVO: Configuraciones del Calendario Admin por año
+            const calendarConfigs = (() => {
+                const configs = {};
+                try {
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const key = localStorage.key(i);
+                        if (key && key.startsWith('admin-calendar-')) {
+                            const year = key.replace('admin-calendar-', '');
+                            const raw = localStorage.getItem(key);
+                            if (!raw) continue;
+                            try { configs[year] = JSON.parse(raw); } catch { configs[year] = raw; }
+                        }
+                    }
+                } catch (e) { /* ignore */ }
+                return configs;
+            })();
             
             return {
                 usuarios,
@@ -106,7 +127,9 @@
                 asistencia,
                 // Nueva colección exportable
                 pruebasPorUsuario,
-                totalPruebas
+                totalPruebas,
+                calendarConfigs,
+                semesters
             };
         } catch (error) {
             console.error('❌ [ERROR] Error al obtener configuración completa:', error);
@@ -231,8 +254,12 @@
                 'smart-student-task-comments': configuracionActualizada.comentariosTarea,
                 'smart-student-task-notifications': configuracionActualizada.notificacionesTarea,
                 'smart-student-evaluations': configuracionActualizada.evaluaciones,
-                'smart-student-evaluation-results': configuracionActualizada.resultadosEvaluacion,
+                // EXCLUIDO: no exportar resultados de evaluación (notas)
                 'smart-student-attendance': configuracionActualizada.asistencia,
+                // Incluir configuraciones de calendario por año
+                'calendarConfigs': configuracionActualizada.calendarConfigs,
+                // Incluir semestres académicos (globales)
+                'smart-student-semesters': configuracionActualizada.semesters,
                 
                 // NUEVO: Pruebas por profesor (diccionario username -> TestItem[])
                 'smart-student-tests-by-user': configuracionActualizada.pruebasPorUsuario,
@@ -513,8 +540,9 @@
             'smart-student-task-comments',
             'smart-student-task-notifications',
             'smart-student-evaluations',
-            'smart-student-evaluation-results',
-            'smart-student-attendance'
+            'smart-student-attendance',
+            // Semestres académicos
+            'smart-student-semesters'
         ];
         
         claves.forEach(clave => {
@@ -539,6 +567,27 @@
         } catch (e) {
             console.warn('⚠️ [IMPORT] No se pudieron restaurar las pruebas por usuario:', e);
         }
+
+            // Restaurar configuraciones de calendario admin por año
+            try {
+                const calendarConfigs = datosImportacion['calendarConfigs'];
+                if (calendarConfigs && typeof calendarConfigs === 'object') {
+                    let restored = 0;
+                    Object.entries(calendarConfigs).forEach(([year, cfg]) => {
+                        try {
+                            const y = String(year).trim();
+                            if (!/^[0-9]{4}$/.test(y)) return;
+                            const key = `admin-calendar-${y}`;
+                            const value = typeof cfg === 'string' ? cfg : JSON.stringify(cfg);
+                            localStorage.setItem(key, value);
+                            restored++;
+                        } catch {}
+                    });
+                    console.log(`   ✅ Calendarios restaurados: ${restored}`);
+                }
+            } catch (e) {
+                /* ignorar */
+            }
     }
     
     /**

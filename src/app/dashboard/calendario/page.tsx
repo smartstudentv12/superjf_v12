@@ -247,6 +247,12 @@ export default function AdminCalendarPage() {
       if (raw) setSemesters(JSON.parse(raw));
     } catch {}
   }, []);
+  // Auto-guardar cambios en semestres para que siempre se incluyan en exportaciones
+  useEffect(() => {
+    try {
+      localStorage.setItem(SEM_KEY, JSON.stringify(semesters));
+    } catch {}
+  }, [semesters]);
   const saveSemesters = () => {
     try {
       localStorage.setItem(SEM_KEY, JSON.stringify(semesters));

@@ -429,7 +429,11 @@ export default function Configuration() {
   const calendarConfigs = getAllAdminCalendarConfigs();
   const calendarYears = Object.keys(calendarConfigs);
 
-      const data = {
+  // Incluir semestres académicos globales, si existen
+  let semesters: any = null;
+  try { semesters = JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'); } catch { semesters = null; }
+
+  const data = {
         courses: LocalStorageManager.getCourses(),
         sections: LocalStorageManager.getSections(),
         subjects: LocalStorageManager.getSubjects(),
@@ -447,15 +451,18 @@ export default function Configuration() {
         tasks: JSON.parse(localStorage.getItem('smart-student-tasks') || '[]'),
         taskComments: JSON.parse(localStorage.getItem('smart-student-task-comments') || '[]'),
         taskNotifications: JSON.parse(localStorage.getItem('smart-student-task-notifications') || '[]'),
-        evaluations: JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]'),
-        evaluationResults: JSON.parse(localStorage.getItem('smart-student-evaluation-results') || '[]'),
+  evaluations: JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]'),
         attendance: JSON.parse(localStorage.getItem('smart-student-attendance') || '[]'),
-        // ✅ NUEVO: Incluir configuraciones del calendario admin por año
+  // ✅ NUEVO: Incluir configuraciones del calendario admin por año
         calendarConfigs,
+  // ✅ NUEVO: Incluir semestres académicos (1er y 2º)
+  // Mantener compatibilidad: exportar en la clave "semesters" (fallback UI) y también en
+  // el formato de exportación avanzada bajo "smart-student-semesters" si el importador lo usa.
+  semesters,
+  'smart-student-semesters': semesters,
         // ✅ NUEVO: Incluir pruebas por profesor/usuario, historiales y notas de pruebas
-        testsByUser: collectAllTestsByUser(),
-        testReviews: collectAllTestReviews(),
-        testGrades: JSON.parse(localStorage.getItem('smart-student-test-grades') || '[]'),
+  testsByUser: collectAllTestsByUser(),
+  testReviews: collectAllTestReviews(),
         // ✅ USUARIOS PRINCIPALES CON CAMPOS COMPLETOS PARA LOGIN
         users: exportUsers,
         // ✅ METADATOS DE CORRECCIÓN DINÁMICA
@@ -468,10 +475,11 @@ export default function Configuration() {
           // ✅ Calendarios incluidos
           calendarYears,
           calendarConfigsCount: calendarYears.length,
-          includeTestsAndGrades: true
+          includeTests: true,
+          includeGrades: false
         },
         exportDate: new Date().toISOString(),
-        version: '2.2' // Incrementar versión por inclusión de pruebas/Notas
+        version: '2.3' // Actualizado: se excluyen notas y se mantienen pruebas
       };
 
       const dataStr = JSON.stringify(data, null, 2);
@@ -529,7 +537,24 @@ export default function Configuration() {
             timestamp: new Date().toISOString(),
             'smart-student-users': JSON.parse(localStorage.getItem('smart-student-users') || '[]'),
             'smart-student-student-assignments': JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]'),
-            'smart-student-teacher-assignments': JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]')
+            'smart-student-teacher-assignments': JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]'),
+            // Incluir semestres y calendarios también en respaldo
+            'smart-student-semesters': JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'),
+            'calendarConfigs': (function() {
+              const out: Record<string, any> = {};
+              try {
+                for (let i = 0; i < localStorage.length; i++) {
+                  const k = localStorage.key(i);
+                  if (k && k.startsWith('admin-calendar-')) {
+                    const raw = localStorage.getItem(k);
+                    if (!raw) continue;
+                    const year = k.replace('admin-calendar-', '');
+                    try { out[year] = JSON.parse(raw); } catch { out[year] = raw; }
+                  }
+                }
+              } catch {}
+              return out;
+            })()
           };
           localStorage.setItem('smart-student-backup-importacion', JSON.stringify(respaldoSeguridad));
           
@@ -570,6 +595,17 @@ export default function Configuration() {
             }
           }
 
+      // ✅ NUEVO: Importar semestres académicos si existen (compatibilidad de claves)
+      const importedSemesters = importedData['smart-student-semesters'] || importedData.semesters;
+      if (importedSemesters) {
+            try {
+        localStorage.setItem('smart-student-semesters', JSON.stringify(importedSemesters));
+              console.log('📚 [SEMESTRES] Restaurados semestres académicos');
+            } catch (e) {
+              console.warn('No se pudieron restaurar los semestres académicos:', e);
+            }
+          }
+
           // Import administrators (nuevo)
           if (importedData.administrators) {
             localStorage.setItem('smart-student-administrators', JSON.stringify(importedData.administrators));
@@ -603,10 +639,7 @@ export default function Configuration() {
             console.log('🎓 [EVALUACIONES] Restaurando evaluaciones...');
             localStorage.setItem('smart-student-evaluations', JSON.stringify(importedData.evaluations));
           }
-          if (importedData.evaluationResults) {
-            console.log('📊 [RESULTADOS] Restaurando resultados de evaluación...');
-            localStorage.setItem('smart-student-evaluation-results', JSON.stringify(importedData.evaluationResults));
-          }
+          // ⛔ No importar resultados de evaluación (notas)
           if (importedData.attendance) {
             console.log('🗓️ [ASISTENCIA] Restaurando registros de asistencia...');
             localStorage.setItem('smart-student-attendance', JSON.stringify(importedData.attendance));
@@ -642,10 +675,7 @@ export default function Configuration() {
             }
           }
 
-          if (Array.isArray(importedData.testGrades)) {
-            console.log('🏷️ [NOTAS PRUEBAS] Restaurando notas de pruebas...');
-            localStorage.setItem('smart-student-test-grades', JSON.stringify(importedData.testGrades));
-          }
+          // ⛔ No importar notas de pruebas
 
           // ✅ MEJORAR IMPORTACIÓN: Consolidar todos los usuarios y garantizar campos completos
           if (importedData.users) {
