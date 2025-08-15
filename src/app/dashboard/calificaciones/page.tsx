@@ -68,6 +68,7 @@ type PendingTask = {
   assignedStudentIds?: string[];
   columnIndex: number; // N1=0, N2=1, etc.
   topic?: string;
+  description?: string;
 }
 
 function loadJson<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || '') as T; } catch { return fallback; } }
@@ -565,13 +566,24 @@ export default function GradesPage() {
         }
         // task.course heurístico
         if (task.course) {
-          const courseVal = String(task.course).trim();
+          const norm = (v: string) => v
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/\bseccion\b/gi, '')
+            .replace(/\bsección\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const courseValRaw = String(task.course).trim();
+          const courseVal = courseValRaw;
+          const courseValNorm = norm(courseValRaw);
             const directSec = sectionsLS.find((s: any) => String(s.id) === courseVal);
             if (directSec) return String(directSec.id);
             for (const s of sectionsLS) {
               const c = coursesLS.find((cc: any) => String(cc.id) === String(s.courseId));
               const label = `${c?.name || ''} ${s.name}`.trim();
-              if (label && label.toLowerCase() === courseVal.toLowerCase()) return String(s.id);
+              const labelNorm = norm(label);
+              if (label && labelNorm === courseValNorm) return String(s.id);
             }
           const courseObj = coursesLS.find((c: any) => String(c.id) === courseVal);
           if (courseObj && task.title) {
@@ -583,14 +595,7 @@ export default function GradesPage() {
             }
           }
         }
-        // única sección del curso
-        try {
-          const courseId = task.courseId || null;
-          if (courseId) {
-            const allCourseSections = sectionsLS.filter((s: any) => String(s.courseId) === String(courseId));
-            if (allCourseSections.length === 1) return String(allCourseSections[0].id);
-          }
-        } catch {}
+        // Sin suposición por "única sección del curso": si no se logra derivar, mantener null para evitar asignaciones cruzadas.
         return null;
       };
       
@@ -999,11 +1004,20 @@ export default function GradesPage() {
       if (task.course) {
         const sec = sections.find(s => String(s.id) === String(task.course));
         if (sec) return String(sec.id);
-        const target = String(task.course).toLowerCase();
+        const norm = (v: string) => v
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .replace(/\bseccion\b/gi, '')
+          .replace(/\bsección\b/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const target = norm(String(task.course));
         for (const s of sections) {
           const c = courses.find(c => String(c.id) === String(s.courseId));
-          const label = `${c?.name || ''} ${s.name}`.trim().toLowerCase();
-          if (label && label === target) return String(s.id);
+          const label = `${c?.name || ''} ${s.name}`.trim();
+          const labelNorm = norm(label);
+          if (label && labelNorm === target) return String(s.id);
         }
       }
       if (task.courseId && task.title) {
@@ -1018,16 +1032,7 @@ export default function GradesPage() {
             }
         }
       }
-      // 🔄 NUEVO: heurística final – si sigue sin sección y hay exactamente UNA sección del curso (visible o total), usarla
-      try {
-        const courseId = task.courseId || null;
-        if (courseId) {
-          const allCourseSections = sections.filter(s => String(s.courseId) === String(courseId));
-          const visibleCourseSections = allCourseSections.filter(s => visibleSectionIds.has(String(s.id)));
-          if (visibleCourseSections.length === 1) return String(visibleCourseSections[0].id);
-          if (!visibleCourseSections.length && allCourseSections.length === 1) return String(allCourseSections[0].id);
-        }
-      } catch {}
+      // No adivinar por "única sección" para evitar asignaciones incorrectas.
       return null;
     };
     const selectedSectionId = cascadeSectionId ? String(cascadeSectionId) : (comboSectionId !== 'all' ? comboSectionId : null);
@@ -1045,7 +1050,16 @@ export default function GradesPage() {
           const taskCourseName = String(task.course || '').toLowerCase();
           const matchesCourseId = courseId && selCourseId === String(courseId);
           const matchesCourseName = !courseId && taskCourseName && courseName && taskCourseName.includes(courseName);
-          if (matchesCourseId || matchesCourseName || (task.assignedTo === 'course' && !courseId)) {
+          // Solo permitir fallback si hay coincidencia fuerte por courseId o por nombre+letra en título.
+          const letterFromTitle = (() => {
+            const t = String((task as any).title || '');
+            const m1 = t.match(/\s-\s([A-ZÑ])$/);
+            const m2 = t.match(/\(([A-ZÑ])\)$/);
+            return (m1?.[1] || m2?.[1]) as string | undefined;
+          })();
+          const selectedLetter = selSec?.name ? String(selSec.name).toUpperCase() : undefined;
+          const strongByTitle = selectedLetter && letterFromTitle && selectedLetter === letterFromTitle;
+          if (matchesCourseId || strongByTitle || matchesCourseName) {
             sid = selectedSectionId;
           }
         }
@@ -1088,7 +1102,7 @@ export default function GradesPage() {
         const courseObj = secObj ? courses.find(c => String(c.id) === String(secObj.courseId)) : null;
         if (courseObj && getCourseLevel(courseObj.name) !== levelFilter) return false;
       }
-      if (sid && !secsVisible.has(sid)) return false;
+  if (sid && !secsVisible.has(sid)) return false;
       if (!sid && selectedSectionId) return false;
       if (subjectFilter !== 'all' && String(task.subject || '').toLowerCase() !== subjectFilter.toLowerCase()) return false;
       if (studentFilter !== 'all' && task.assignedTo === 'student') {
@@ -1252,7 +1266,17 @@ export default function GradesPage() {
         }
         // 🔄 NUEVO: intentar resolver mediante task.course (puede ser id de sección, id de curso o etiqueta "Curso Sección")
         if (task.course) {
-          const courseVal = String(task.course).trim();
+          const norm = (v: string) => v
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/\bseccion\b/gi, '')
+            .replace(/\bsección\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const courseValRaw = String(task.course).trim();
+          const courseVal = courseValRaw;
+          const courseValNorm = norm(courseValRaw);
           // 1. Coincidencia directa como sectionId
           const directSec = sectionsLS.find((s: any) => String(s.id) === courseVal);
           if (directSec) return String(directSec.id);
@@ -1260,7 +1284,8 @@ export default function GradesPage() {
             for (const s of sectionsLS) {
               const c = courses.find((cc: any) => String(cc.id) === String(s.courseId));
               const label = `${c?.name || ''} ${s.name}`.trim();
-              if (label && label.toLowerCase() === courseVal.toLowerCase()) return String(s.id);
+              const labelNorm = norm(label);
+              if (label && labelNorm === courseValNorm) return String(s.id);
             }
           // 3. Si courseVal es un courseId y podemos extraer letra desde título al final " - A" / "(A)"
           const courseObj = courses.find((c: any) => String(c.id) === courseVal);
@@ -1273,20 +1298,10 @@ export default function GradesPage() {
             }
           }
         }
-        // 🔄 NUEVO: heurística final – si no se resolvió y existe exactamente UNA sección del curso (visible o total) usarla
-        try {
-          const courseId = task.courseId || (task.course && courses.find((c: any) => String(c.id) === String(task.course))?.id) || null;
-          if (courseId) {
-            const allCourseSections = sectionsLS.filter((s: any) => String(s.courseId) === String(courseId));
-            // si hay filtro activo de secciones visibles aplicarlo
-            const visibleCourseSections = allCourseSections.filter((s: any) => visibleSectionIds.has(String(s.id)));
-            if (visibleCourseSections.length === 1) return String(visibleCourseSections[0].id);
-            if (!visibleCourseSections.length && allCourseSections.length === 1) return String(allCourseSections[0].id);
-          }
-        } catch {}
+        // No adivinar por "única sección": devolver null si no se puede determinar fehacientemente.
         return null;
       };
-      allTasks.forEach(task => {
+  allTasks.forEach(task => {
         const st = String(task.status || '').toLowerCase();
         const allowed = new Set(['active', 'pending', 'submitted', 'reviewed', 'delivered']);
         if (!allowed.has(st)) return;
@@ -1306,11 +1321,46 @@ export default function GradesPage() {
             }
           } catch {}
         }
-        const secId = deriveSectionId(task);
-        if (!secId) return; // sin sección real -> no se usa
-        if (activeSectionFilter && secId !== activeSectionFilter) return; // fuera del filtro
-        if (!visibleSectionIds.has(String(secId))) return;
-        activeTasks.push({ ...task, sectionId: String(secId) });
+  let secId = deriveSectionId(task);
+  // Fallback seguro: si no hay sección y el usuario seleccionó una sección, y
+  // el curso coincide (por ID o por nombre) o el título contiene la letra de la sección, usar la sección activa.
+  if (!secId && activeSectionFilter) {
+    try {
+      const selSec = sectionsLS.find((s: any) => String(s.id) === String(activeSectionFilter));
+      const selCourseId = selSec ? String(selSec.courseId) : null;
+      const selectedLetter = selSec?.name ? String(selSec.name).toUpperCase() : undefined;
+      const norm = (v: string) => String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\bseccion\b/gi, '')
+        .replace(/\bsección\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const courseNameSelected = (() => {
+        if (!selCourseId) return '';
+        const c = courses.find((cc: any) => String(cc.id) === String(selCourseId));
+        return c?.name ? norm(c.name) : '';
+      })();
+      const matchesCourseId = selCourseId && task.courseId && String(task.courseId) === String(selCourseId);
+      const matchesCourseName = !task.courseId && courseNameSelected && norm(task.course).includes(courseNameSelected);
+      const letterFromTitle = (() => {
+        const t = String((task as any).title || '');
+        const m1 = t.match(/\s-\s([A-ZÑ])$/);
+        const m2 = t.match(/\(([A-ZÑ])\)$/);
+        return (m1?.[1] || m2?.[1]) as string | undefined;
+      })();
+      const strongByTitle = selectedLetter && letterFromTitle && selectedLetter === letterFromTitle;
+      if (matchesCourseId || matchesCourseName || strongByTitle) {
+        secId = String(activeSectionFilter);
+      }
+    } catch {}
+  }
+  if (!secId) return; // sin sección real -> no se usa
+  // Si hay filtro activo, exigir coincidencia exacta
+  if (activeSectionFilter && String(secId) !== String(activeSectionFilter)) return;
+  if (!visibleSectionIds.has(String(secId))) return;
+  activeTasks.push({ ...task, sectionId: String(secId) });
       });
       
       // Agrupar por asignatura + sección
@@ -1363,6 +1413,7 @@ export default function GradesPage() {
       assignedStudentIds: Array.isArray(t.assignedStudentIds) ? t.assignedStudentIds.map(String) : undefined,
       columnIndex,
       topic: t.topic,
+  description: typeof t.description === 'string' ? t.description : (typeof (t as any).details === 'string' ? (t as any).details : ''),
     };
   };
 
@@ -1665,7 +1716,10 @@ export default function GradesPage() {
                                   </td>
                                   {/* N1..N10 en la fila azul */}
                                   {Array.from({ length: 10 }).map((_, i) => {
-                                    const pendingTask = getPendingTaskForColumn(i, subjName || '', section?.id);
+                                    const isAdmin = String(user?.role || '').toLowerCase() === 'admin';
+                                    const sectionSelected = Boolean(((comboSectionId && comboSectionId !== 'all') || cascadeSectionId));
+                                    const showBubbles = isAdmin && sectionSelected;
+                                    const pendingTask = showBubbles ? getPendingTaskForColumn(i, subjName || '', section?.id) : null;
                                     const bubble = pendingTask?.taskType === 'evaluacion'
                                       ? { bg: 'bg-purple-600', text: 'text-white', title: 'Evaluación', icon: '📊' }
                                       : pendingTask?.taskType === 'prueba'
@@ -1684,13 +1738,21 @@ export default function GradesPage() {
                                           {pendingTask && (
                                             <div className="absolute left-1/2 top-full transform -translate-x-1/2 mt-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-[9999] pointer-events-none">
                                               <div className="bg-white dark:bg-gray-900 text-gray-900 dark:text-white text-[11px] rounded-md px-3 py-2 shadow-xl border border-gray-200 dark:border-gray-600 min-w-[220px] max-w-[260px]">
-                                                <div className={`font-semibold mb-1 flex items-center gap-2 ${pendingTask.taskType === 'evaluacion' ? 'text-purple-600 dark:text-purple-200' : pendingTask.taskType === 'prueba' ? 'text-indigo-600 dark:text-indigo-200' : 'text-orange-600 dark:text-orange-200'}`}>
-                                                  <span>{bubble.icon}</span>
-                                                  <span className="truncate max-w-[180px]">{bubble.title}: {pendingTask.title}</span>
-                                                </div>
                                                 <div className="text-gray-700 dark:text-gray-200 space-y-0.5">
-                                                  <div className="flex items-center gap-2"><span>🧩</span><span className="truncate max-w-[200px]">Tema: {(pendingTask as any).topic || pendingTask.title}</span></div>
-                                                  <div className="flex items-center gap-2"><span>📅</span><span>Fecha: {formatDate(pendingTask.createdAt)}</span></div>
+                                                  {(() => {
+                                                    const anyTask = pendingTask as any;
+                                                    const titleValue = String(pendingTask.title || anyTask.topic || '').trim() || '—';
+                                                    const desc = (pendingTask.taskType === 'evaluacion')
+                                                      ? (anyTask.topic || pendingTask.title || '')
+                                                      : (String(anyTask.description || '').trim() || anyTask.topic || pendingTask.title || '');
+                                                    return (
+                                                      <>
+                                                        <div className="flex items-center gap-2"><span>🧩</span><span className="truncate max-w-[200px]">Título: {titleValue}</span></div>
+                                                        <div className="flex items-center gap-2"><span>📝</span><span className="truncate max-w-[200px]">Descripción: {String(desc).trim() || '—'}</span></div>
+                                                        <div className="flex items-center gap-2"><span>📅</span><span>Fecha de creación: {formatDate(pendingTask.createdAt)}</span></div>
+                                                      </>
+                                                    );
+                                                  })()}
                                                 </div>
                                               </div>
                                               <div className="absolute bottom-full left-1/2 transform -translate-x-1/2">
