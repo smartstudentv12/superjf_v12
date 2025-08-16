@@ -303,11 +303,14 @@ export default function TestReviewDialog({ open, onOpenChange, test }: Props) {
       // 3.1) Asignar nota automáticamente si hay estudiante identificado y nota
       if (sameDoc.isMatch && studentInfo && typeof computed === 'number') {
         try {
+          // Guardar SIEMPRE en porcentaje (0-100), no en número de respuestas correctas
+          const qTot = Array.isArray(test?.questions) ? test!.questions.length : 0
+          const pct = qTot > 0 ? Math.round((Math.max(0, Math.min(computed, qTot)) / qTot) * 100) : 0
           upsertTestGrade({
             testId: test?.id || '',
             studentId: String(studentInfo.id || studentInfo.username || ''),
             studentName: studentInfo.displayName || studentInfo.username || guessedName || '',
-            score: computed,
+            score: pct,
             courseId: test?.courseId || null,
             sectionId: test?.sectionId || null,
             subjectId: test?.subjectId || null,
@@ -469,12 +472,13 @@ export default function TestReviewDialog({ open, onOpenChange, test }: Props) {
         const studentId = studentObj ? String(studentObj.id || studentObj.username) : (rawId || rawName)
         const studentName = studentObj ? (studentObj.displayName || studentObj.username) : rawName || rawId
         if (!studentId || !studentName) continue
-        // Upsert grade
+        // Upsert grade (guardar como porcentaje 0-100)
+        const pct = qTot > 0 ? Math.round((Math.max(0, Math.min(correct, qTot)) / qTot) * 100) : 0
         upsertTestGrade({
           testId: test.id,
           studentId,
           studentName,
-          score: correct,
+          score: pct,
           courseId: test.courseId || null,
           sectionId: test.sectionId || null,
           subjectId: test.subjectId || null,
@@ -676,11 +680,12 @@ export default function TestReviewDialog({ open, onOpenChange, test }: Props) {
                       const totalPts = typeof (test as any)?.totalPoints === 'number' ? (test as any).totalPoints as number : qTot
                       const clampedPts = Math.max(0, Math.min(editScore, totalPts))
                       const newCorrect = qTot > 0 ? Math.round((clampedPts / totalPts) * qTot) : 0
+                      // Guardar en porcentaje (0-100)
                       upsertTestGrade({
                         testId: test.id,
                         studentId: String(verification.studentId),
                         studentName: studentName || '',
-                        score: newCorrect,
+                        score: (qTot > 0 ? Math.round((Math.max(0, Math.min(newCorrect, qTot)) / qTot) * 100) : 0),
                         courseId: test.courseId || null,
                         sectionId: test.sectionId || null,
                         subjectId: test.subjectId || null,
@@ -748,11 +753,12 @@ export default function TestReviewDialog({ open, onOpenChange, test }: Props) {
                     const totalPts = typeof (test as any)?.totalPoints === 'number' ? (test as any).totalPoints as number : qTot
                     const clampedPts = Math.max(0, Math.min(editScore, totalPts))
                     const newCorrect = qTot > 0 ? Math.round((clampedPts / totalPts) * qTot) : 0
+                    // Guardar en porcentaje (0-100)
                     upsertTestGrade({
                       testId: test.id,
                       studentId: String(chosen.id || chosen.username),
                       studentName: chosen.displayName || chosen.username,
-                      score: newCorrect,
+                      score: (qTot > 0 ? Math.round((Math.max(0, Math.min(newCorrect, qTot)) / qTot) * 100) : 0),
                       courseId: test.courseId || null,
                       sectionId: test.sectionId || null,
                       subjectId: test.subjectId || null,

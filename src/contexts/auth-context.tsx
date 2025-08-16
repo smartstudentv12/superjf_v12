@@ -226,26 +226,112 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Perfil actual para namespacing de sesión (por pestaña)
+  const [profile, setProfile] = useState<string>('default');
   const router = useRouter();
 
+  // Helper: obtener perfil desde URL o sessionStorage (aislado por pestaña)
   useEffect(() => {
-    // Check local storage for persisted auth state
-    const storedAuth = localStorage.getItem('smart-student-auth');
-    const storedUser = localStorage.getItem('smart-student-user');
-    
-    if (storedAuth === 'true' && storedUser) {
+    const makeAutoProfile = () => {
       try {
+        return 'tab-' + (crypto?.randomUUID?.().slice(0, 8) ?? Math.random().toString(36).slice(2, 10));
+      } catch {
+        return 'tab-' + Math.random().toString(36).slice(2, 10);
+      }
+    };
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get('profile')?.trim();
+      const fromSession = sessionStorage.getItem('ss-active-profile') || undefined;
+      // Prioridad: URL > sessionStorage > perfil único por pestaña
+      const resolvedRaw = (fromUrl || fromSession || makeAutoProfile());
+      const resolved = String(resolvedRaw).toLowerCase();
+      setProfile(resolved);
+      sessionStorage.setItem('ss-active-profile', resolved);
+      // Si no venía desde URL, persistir en la URL sin romper historial
+      if (!fromUrl) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('profile', resolved);
+          window.history.replaceState(window.history.state, '', url.toString());
+        } catch {/* ignore */}
+      }
+    } catch {
+      const auto = makeAutoProfile();
+      setProfile(auto);
+      try { sessionStorage.setItem('ss-active-profile', auto); } catch {}
+    }
+  }, []);
+
+  // Helper de clave namespaced
+  const sessionKey = (key: string) => `smart-student:${profile}:${key}`;
+
+  // Shim: redirigir accesos legacy (smart-student-user/auth) a claves namespaced del perfil actual EN ESTA PESTAÑA
+  useEffect(() => {
+    if (!profile) return;
+    try {
+      const sym = '__SS_STORAGE_PATCHED__';
+      // Evitar doble parcheo
+      if ((window as any)[sym] === profile) return;
+      const origGet = Storage.prototype.getItem;
+      const origSet = Storage.prototype.setItem;
+      const origRem = Storage.prototype.removeItem;
+      const mapKey = (k: string) => {
+        if (k === 'smart-student-user') return sessionKey('user');
+        if (k === 'smart-student-auth') return sessionKey('auth');
+        return k;
+      };
+      Storage.prototype.getItem = function(this: Storage, key: string) {
+        try { return origGet.call(this, mapKey(String(key))); } catch { return origGet.call(this, key); }
+      } as any;
+      Storage.prototype.setItem = function(this: Storage, key: string, value: string) {
+        try { return origSet.call(this, mapKey(String(key)), value); } catch { return origSet.call(this, key, value); }
+      } as any;
+      Storage.prototype.removeItem = function(this: Storage, key: string) {
+        try { return origRem.call(this, mapKey(String(key))); } catch { return origRem.call(this, key); }
+      } as any;
+      (window as any)[sym] = profile;
+    } catch {
+      // no-op
+    }
+  }, [profile]);
+
+  // Cargar estado de sesión respetando el perfil (con migración desde legacy)
+  useEffect(() => {
+    if (!profile) return;
+    try {
+      // Primero intentar claves namespaced
+      let storedAuth = localStorage.getItem(sessionKey('auth'));
+      let storedUser = localStorage.getItem(sessionKey('user'));
+
+      // Fallback/migración desde claves legacy sin namespace
+      const legacyAuth = localStorage.getItem('smart-student-auth');
+      const legacyUser = localStorage.getItem('smart-student-user');
+
+      if ((storedAuth == null || storedUser == null) && legacyAuth && legacyUser) {
+        // Migrar a namespaced para este perfil
+        localStorage.setItem(sessionKey('auth'), legacyAuth);
+        localStorage.setItem(sessionKey('user'), legacyUser);
+        storedAuth = legacyAuth;
+        storedUser = legacyUser;
+      }
+
+      if (storedAuth === 'true' && storedUser) {
         const userData = JSON.parse(storedUser);
         setIsAuthenticated(true);
         setUser(userData);
-      } catch (error) {
-        // If stored data is invalid, clear it
-        localStorage.removeItem('smart-student-auth');
-        localStorage.removeItem('smart-student-user');
       }
+    } catch (error) {
+      // Si falla parsing, limpiar claves corruptas
+      try {
+        localStorage.removeItem(sessionKey('auth'));
+        localStorage.removeItem(sessionKey('user'));
+      } catch {}
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false);
-  }, []);
+  }, [profile]);
 
   // Efecto para actualizar automáticamente los datos del usuario desde localStorage
   useEffect(() => {
@@ -274,7 +360,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (JSON.stringify(user.activeCourses) !== JSON.stringify(newUser.activeCourses)) {
               console.log('🔄 Actualizando datos del usuario desde localStorage');
               setUser(newUser);
-              localStorage.setItem('smart-student-user', JSON.stringify(newUser));
+              localStorage.setItem(sessionKey('user'), JSON.stringify(newUser));
             }
           }
         }
@@ -377,8 +463,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     
     setIsAuthenticated(true);
     setUser(user);
-    localStorage.setItem('smart-student-auth', 'true');
-    localStorage.setItem('smart-student-user', JSON.stringify(user));
+  localStorage.setItem(sessionKey('auth'), 'true');
+  localStorage.setItem(sessionKey('user'), JSON.stringify(user));
     
     // Migrate global evaluation history to user-specific key if it exists
     try {
@@ -397,16 +483,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       console.warn('Failed to migrate evaluation history:', error);
     }
     
-    router.push('/dashboard');
+  // Preservar el perfil en la navegación
+  router.push(`/dashboard?profile=${encodeURIComponent(profile)}`);
     return true;
   };
 
   const logout = () => {
     setIsAuthenticated(false);
     setUser(null);
-    localStorage.removeItem('smart-student-auth');
-    localStorage.removeItem('smart-student-user');
-    router.push('/login');
+    try {
+      localStorage.removeItem(sessionKey('auth'));
+      localStorage.removeItem(sessionKey('user'));
+    } catch {}
+    // Mantener el perfil al ir a login
+    router.push(`/login?profile=${encodeURIComponent(profile)}`);
   };
 
   // Funciones de permisos
@@ -464,7 +554,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           };
           
           setUser(newUser);
-          localStorage.setItem('smart-student-user', JSON.stringify(newUser));
+          localStorage.setItem(sessionKey('user'), JSON.stringify(newUser));
         }
       }
     } catch (error) {

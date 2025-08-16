@@ -179,6 +179,11 @@ export default function GradesPage() {
         loadPendingTasks();
         setRefreshTick(t => t + 1);
       }
+      // Reaccionar a revisiones de Pruebas desde el profesor (fuente de verdad para 80/70 exactos)
+      if (e.key && e.key.startsWith('smart-student-test-reviews_')) {
+        try { syncTaskGrades(); } catch {}
+        setRefreshTick(t => t + 1);
+      }
       // Actualizar calendario de semestres si cambia desde Admin
       if (e.key === SEM_KEY && e.newValue) {
         try { setSemestersCfg(JSON.parse(e.newValue)); setRefreshTick(t => t + 1); } catch {}
@@ -242,7 +247,7 @@ export default function GradesPage() {
 
       console.log(`📝 Encontradas ${gradedSubmissions.length} entregas calificadas (comentarios con grade)`);
 
-      gradedSubmissions.forEach((c: any) => {
+  gradedSubmissions.forEach((c: any) => {
         try {
           const task = taskById.get(String(c.taskId));
           if (!task) return;
@@ -312,10 +317,31 @@ export default function GradesPage() {
               const m = text.match(pattern);
               if (m) {
                 if (pattern.source.includes('\\/')) {
-                  score = (parseFloat(m[1]) / parseFloat(m[2])) * 100;
-                } else {
+                  // Formato fraccional "X / Y" => porcentaje
+                  const num = parseFloat(m[1]);
+                  const den = parseFloat(m[2]);
+                  score = den > 0 ? (num / den) * 100 : null;
+                } else if (/\%/.test(pattern.source)) {
+                  // Ya es porcentaje explícito
                   score = parseFloat(m[1]);
-                  if (score > 100) score = Math.min(score / 10, 100);
+                } else {
+                  // Número suelto: interpretar cuidadosamente
+                  let raw = parseFloat(m[1]);
+                  if (!isFinite(raw)) { score = null; break; }
+                  // Casos:
+                  // - 0..1 => 0-1: tratar como 0-1 => *100
+                  // - >1 y <=10 => escala 0-10 => *10
+                  // - 10..100 => ya es porcentaje
+                  // - >100 => probablemente 0..1000 => dividir por 10 (límite 100)
+                  if (raw <= 1) {
+                    score = raw * 100;
+                  } else if (raw <= 10) {
+                    score = raw * 10;
+                  } else if (raw <= 100) {
+                    score = raw;
+                  } else {
+                    score = Math.min(raw / 10, 100);
+                  }
                 }
                 break;
               }
@@ -348,7 +374,7 @@ export default function GradesPage() {
         });
       } catch {/* legacy path errors ignored */}
 
-      // Integración de resultados de Evaluación en tareas: task.evaluationResults
+  // Integración de resultados de Evaluación en tareas: task.evaluationResults (inmediato por estudiante)
       try {
         tasks.forEach((task: any) => {
           const results = task?.evaluationResults;
@@ -374,8 +400,8 @@ export default function GradesPage() {
                 courseId: task.courseId || null,
                 sectionId: task.sectionId || null,
                 subjectId: subject?.id || task.subject || null,
-                title: task.title,
-                gradedAt: new Date(res?.completedAt || Date.now()).getTime(),
+        title: task.title,
+        gradedAt: new Date(res?.completedAt || Date.now()).getTime(),
               };
               if (!queued.has(newGrade.id)) {
                 newGrades.push(newGrade);
@@ -388,7 +414,7 @@ export default function GradesPage() {
         console.warn('Error integrando evaluationResults:', err);
       }
 
-      // Integración directa desde smart-student-evaluation-results (fuente oficial al completar evaluación)
+  // Integración directa desde smart-student-evaluation-results (inmediato por estudiante)
       try {
         const evalResults = JSON.parse(localStorage.getItem('smart-student-evaluation-results') || '[]');
         if (Array.isArray(evalResults)) {
@@ -431,24 +457,250 @@ export default function GradesPage() {
       } catch (err) {
         console.warn('Error integrando smart-student-evaluation-results:', err);
       }
+
+      // Integración de revisiones del profesor para PRUEBAS (smart-student-test-reviews_*)
+      try {
+        const collectReviews = (): Array<any> => {
+          const acc: any[] = [];
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const key = localStorage.key(i);
+              if (!key || !key.startsWith('smart-student-test-reviews_')) continue;
+              const arr = JSON.parse(localStorage.getItem(key) || '[]');
+              if (Array.isArray(arr)) acc.push(...arr.map((r: any) => ({...r, _key: key})));
+            }
+          } catch {}
+          return acc;
+        };
+        const reviews = collectReviews();
+        const normalize = (s: string) => {
+          try {
+            return String(s || '')
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+          } catch { return String(s || ''); }
+        };
+        const parseNumAny = (v: any): number | null => {
+          if (v === 0) return 0;
+          if (v == null) return null;
+          if (typeof v === 'number' && isFinite(v)) return v;
+          const s = String(v).trim();
+          if (!s) return null;
+          const m = s.replace(/,/g, '.').match(/-?\d+(?:\.\d+)?/);
+          if (!m) return null;
+          const n = Number(m[0]);
+          return isFinite(n) ? n : null;
+        };
+        const clampPct = (x: number) => Math.max(0, Math.min(100, x));
+        reviews.forEach((r: any) => {
+          try {
+            const testId = String(r.testId || (r._key || '').split('_')[1] || '');
+            if (!testId) return;
+            const student = userById.get(String(r.studentId)) || users.find((u: any) => normalize(String(u.displayName || u.name || u.username)) === normalize(String(r.studentName || '')));
+            if (!student) return;
+            const totalQ = parseNumAny(r.totalQuestions);
+            const totalPts = parseNumAny(r.totalPoints);
+            const rawPct = parseNumAny(r.rawPercent);
+            const rawPts = parseNumAny(r.rawPoints ?? r.points);
+            const scoreField = parseNumAny(r.score);
+            let pct: number | null = null;
+            if (rawPct != null) pct = rawPct; // porcentaje directo importado
+            else if (rawPts != null && totalPts != null && totalPts > 0) pct = (rawPts / totalPts) * 100; // puntos exactos
+            else if (scoreField != null && totalQ != null && totalQ > 0) pct = (scoreField / totalQ) * 100; // correctas/total
+            else if (scoreField != null) {
+              // fallback: heurística si score aparenta ya estar en 0..100
+              if (scoreField <= 1) pct = scoreField * 100;
+              else if (scoreField <= 10) pct = scoreField * 10;
+              else pct = scoreField;
+            }
+            if (pct == null || !isFinite(pct)) return;
+            const base: TestGrade = {
+              id: `${testId}-${student.id}`,
+              testId,
+              studentId: String(student.id),
+              studentName: student.displayName || student.name || student.username,
+              score: Math.round(clampPct(pct) * 100) / 100,
+              courseId: r.courseId ? String(r.courseId) : null,
+              sectionId: r.sectionId ? String(r.sectionId) : sectionForStudent(String(student.id)),
+              subjectId: r.subjectId ?? null,
+              title: r.topic || r.title,
+              gradedAt: Number(r.uploadedAt) || Date.now(),
+            };
+            const existing = currentGrades.find((g: any) => String(g.testId) === testId && String(g.studentId) === String(student.id));
+            if (!existing) {
+              if (!queued.has(base.id)) { newGrades.push(base); queued.add(base.id); }
+            } else {
+              // Las revisiones del profesor tienen máxima prioridad; si difiere o es más reciente, reemplazar
+              if (Number(existing.score) !== base.score || Number(existing.gradedAt) < base.gradedAt) {
+                const idx = currentGrades.findIndex((g: any) => g.testId === existing.testId && g.studentId === existing.studentId);
+                if (idx >= 0) { currentGrades[idx] = { ...existing, ...base }; replacements++; }
+              }
+            }
+          } catch {/* ignore one */}
+        });
+      } catch (err) {
+        console.warn('Error integrando revisiones de pruebas:', err);
+      }
+
+      // Integración de resultados de PRUEBAS (smart-student-tests*)
+      try {
+        const collectTests = (): any[] => {
+          const acc: any[] = [];
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const key = localStorage.key(i);
+              if (!key || !key.startsWith('smart-student-tests')) continue;
+              const arr = JSON.parse(localStorage.getItem(key) || '[]');
+              if (Array.isArray(arr)) acc.push(...arr);
+            }
+          } catch {}
+          try {
+            const base = JSON.parse(localStorage.getItem('smart-student-tests') || '[]');
+            if (Array.isArray(base)) acc.push(...base);
+          } catch {}
+          return acc;
+        };
+        const tests = collectTests();
+        const percentageFrom = (r: any): number | null => {
+          if (!r || typeof r !== 'object') return null;
+          // Utilidad: extraer número desde strings como "80 pts", "70%", "70,0"
+          const parseNumAny = (v: any): number | null => {
+            if (v === 0) return 0;
+            if (v == null) return null;
+            if (typeof v === 'number' && isFinite(v)) return v;
+            const s = String(v).trim();
+            if (!s) return null;
+            // Cambiar coma por punto y extraer primer número
+            const m = s.replace(/,/g, '.').match(/-?\d+(?:\.\d+)?/);
+            if (!m) return null;
+            const n = Number(m[0]);
+            return isFinite(n) ? n : null;
+          };
+          const clampPct = (x: number) => Math.max(0, Math.min(100, x));
+          // 1) Porcentaje explícito
+          const pctRaw = parseNumAny((r as any).percentage ?? (r as any).percent ?? (r as any).pct);
+          if (pctRaw != null) return clampPct(pctRaw);
+          // 2) Puntos exactos del profesor (preferencia), con total
+          const points = parseNumAny((r as any).points ?? (r as any).pts ?? (r as any).score ?? (r as any).grade ?? (r as any).nota);
+          const totalPts = parseNumAny((r as any).totalPoints ?? (r as any).maxPoints ?? (r as any).max);
+          if (points != null && totalPts != null && totalPts > 0) return clampPct((points / totalPts) * 100);
+          // 3) Correctas sobre total de preguntas
+          const correct = parseNumAny((r as any).correctAnswers ?? (r as any).right ?? (r as any).aciertos);
+          const totalQ = parseNumAny((r as any).totalQuestions ?? (r as any).questions ?? (r as any).total);
+          if (correct != null && totalQ != null && totalQ > 0) return clampPct((correct / totalQ) * 100);
+          // 4) Solo puntos (escalas conocidas)
+          if (points != null) {
+            if (points <= 1) return clampPct(points * 100);
+            if (points <= 10) return clampPct(points * 10);
+            return clampPct(points);
+          }
+          return null;
+        };
+        // Explorar cada prueba buscando resultados por estudiante
+        tests.forEach((t: any) => {
+          const resultsSources: any[] = [];
+          if (t && typeof t === 'object') {
+            const keys = ['responses', 'results', 'studentResponses', 'submissions', 'answers', 'evaluationResults'];
+            keys.forEach(k => { const v = (t as any)[k]; if (v) resultsSources.push(v); });
+          }
+          resultsSources.forEach((src: any) => {
+            if (!src || typeof src !== 'object') return;
+            const entries = Array.isArray(src) ? src : Object.entries(src);
+            if (!entries) return;
+            (entries as any[]).forEach((entry: any) => {
+              try {
+                let key: any, val: any;
+                if (Array.isArray(src)) {
+                  // Formatos de arreglo: [{studentId, ...}, ...]
+                  val = entry;
+                  key = (val && (val.studentId ?? val.studentUsername ?? val.username ?? val.user)) ?? undefined;
+                } else {
+                  [key, val] = entry;
+                }
+                const student = key && (userById.get(String(key)) || users.find((u: any) => String(u.username) === String(key) || String(u.id) === String(key)));
+                if (!student) return;
+                const pct = percentageFrom(val);
+                if (pct == null || !isFinite(pct)) return;
+                const score = Math.round(pct * 100) / 100;
+                const courseId = t.courseId || t.course || null;
+                const secId = t.sectionId || sectionForStudent(String(student.id));
+                const subjId = t.subjectId || subjectByNameOrId({ subjectId: t.subjectId, subject: t.subjectName });
+                const testId = String(t.id || t.testId || '');
+                if (!testId) return;
+                const id = `${testId}-${student.id}`;
+                const base: TestGrade = {
+                  id,
+                  testId: testId,
+                  studentId: String(student.id),
+                  studentName: student.displayName || student.name || student.username,
+                  score,
+                  courseId: courseId ? String(courseId) : null,
+                  sectionId: secId ? String(secId) : null,
+                  subjectId: subjId,
+                  title: t.title,
+                  gradedAt: Date.now(),
+                };
+                const existing = currentGrades.find((g: any) => String(g.testId) === testId && String(g.studentId) === String(student.id));
+                if (!existing) {
+                  if (!queued.has(id)) { newGrades.push(base); queued.add(id); }
+                } else {
+                  if (Number(existing.score) !== base.score) {
+                    const idx = currentGrades.findIndex((g: any) => g.testId === existing.testId && g.studentId === existing.studentId);
+                    if (idx >= 0) { currentGrades[idx] = { ...existing, ...base }; replacements++; }
+                  }
+                }
+              } catch {/* ignore one */}
+            });
+          });
+        });
+      } catch (err) {
+        console.warn('Error integrando resultados de pruebas:', err);
+      }
       
+      // Conjunto de IDs válidos (para limpieza de notas huérfanas)
+      const validIds = new Set<string>();
+      try {
+        // Tareas actuales
+        Array.isArray(tasks) && tasks.forEach((t: any) => { if (t?.id) validIds.add(String(t.id)); });
+      } catch {}
+      try {
+        // Pruebas actuales (todas las claves)
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (!key || !key.startsWith('smart-student-tests')) continue;
+          const arr = JSON.parse(localStorage.getItem(key) || '[]');
+          if (Array.isArray(arr)) arr.forEach((t: any) => { if (t?.id) validIds.add(String(t.id)); });
+        }
+        const base = JSON.parse(localStorage.getItem('smart-student-tests') || '[]');
+        if (Array.isArray(base)) base.forEach((t: any) => { if (t?.id) validIds.add(String(t.id)); });
+      } catch {}
+
       // Guardar las nuevas calificaciones (incluye reemplazos ya aplicados sobre currentGrades)
-      if (newGrades.length > 0 || replacements > 0) {
-        const updatedGrades = [...currentGrades, ...newGrades];
+      let updatedGrades = (newGrades.length > 0 || replacements > 0) ? [...currentGrades, ...newGrades] : [...currentGrades];
+
+      // Limpieza: eliminar notas cuyo testId ya no existe en tareas/pruebas
+      const beforeCleanup = updatedGrades.length;
+      if (validIds.size > 0) {
+        updatedGrades = updatedGrades.filter(g => validIds.has(String(g.testId)));
+      }
+      const removed = beforeCleanup - updatedGrades.length;
+
+      if (newGrades.length > 0 || replacements > 0 || removed > 0) {
         localStorage.setItem('smart-student-test-grades', JSON.stringify(updatedGrades));
         setGrades(updatedGrades);
-        
         // Emitir evento para sincronizar otras partes de la app
         window.dispatchEvent(new StorageEvent('storage', { 
           key: 'smart-student-test-grades', 
           newValue: JSON.stringify(updatedGrades) 
         }));
-  // Notificar a sistema de notificaciones para reflejar cambios inmediatos
-  try { window.dispatchEvent(new CustomEvent('taskNotificationsUpdated', { detail: { reason: 'gradesSynced', count: newGrades.length } })); } catch {}
-        
-  console.log(`🎯 Sincronizadas ${newGrades.length} nuevas calificaciones, ${replacements} actualizaciones`);
+        // Notificar a sistema de notificaciones para reflejar cambios inmediatos
+        try { window.dispatchEvent(new CustomEvent('taskNotificationsUpdated', { detail: { reason: 'gradesSynced', count: newGrades.length, removed } })); } catch {}
+        console.log(`🎯 Sincronizadas ${newGrades.length} nuevas calificaciones, ${replacements} actualizaciones, ${removed} eliminadas`);
       } else {
-        console.log('ℹ️ No se encontraron nuevas calificaciones para sincronizar');
+        console.log('ℹ️ No se encontraron cambios de calificaciones para sincronizar');
       }
       
     } catch (error) {
@@ -604,9 +856,10 @@ export default function GradesPage() {
       
   const allItems: Task[] = [...tasks, ...evaluations, ...testsAsTasks];
       allItems.forEach((task) => {
-        // Considerar tareas en cualquier estado que no sea 'finished' 
-        // (pending = recién creada, submitted = entregada, reviewed = revisada, delivered = entregada)
-  if (['pending', 'submitted', 'reviewed', 'delivered', 'active'].includes(task.status)) {
+  // Considerar tareas por existencia: incluir todos los estados, excepto eliminadas/archivadas/canceladas.
+  const st = String(task.status || '').toLowerCase();
+  const excluded = new Set(['deleted', 'archived', 'cancelled', 'canceled']);
+  if (!excluded.has(st)) {
           // Verificar si la tarea ya tiene calificaciones completas
           const taskGrades = existingGrades.filter(grade => grade.testId === task.id);
           // Derivar sección (solo se usa para conteo esperado)
@@ -619,8 +872,12 @@ export default function GradesPage() {
             if (task.taskType === 'prueba') {
               // Prueba: si no hay registros aún → pendiente
               needsGrading = taskGrades.length === 0 || taskGrades.some(g => !Number.isFinite(g.score));
+            } else if (task.taskType === 'evaluacion') {
+              // 🟣 CORRECCIÓN: Evaluaciones deben seguir mostrándose incluso cuando todos las completen
+              // Las evaluaciones se revisan, no se "califican" como las tareas
+              needsGrading = ['pending', 'submitted', 'reviewed', 'delivered', 'active'].includes(task.status);
             } else {
-              // Tarea / Evaluación: pendiente hasta que TODOS los estudiantes de la sección tengan nota
+              // Tarea: pendiente hasta que TODOS los estudiantes de la sección tengan nota
               let expectedCount = 0;
               if (secId) {
                 const secStudents = assignsLS.filter(a => String(a.sectionId) === secId).map(a => String(a.studentId));
@@ -1303,8 +1560,11 @@ export default function GradesPage() {
       };
   allTasks.forEach(task => {
         const st = String(task.status || '').toLowerCase();
-        const allowed = new Set(['active', 'pending', 'submitted', 'reviewed', 'delivered']);
-        if (!allowed.has(st)) return;
+        // Mostrar burbujas por "existencia" de la tarea/evaluación/prueba y no por si está pendiente.
+        // Incluir todos los estados (pending/submitted/reviewed/delivered/finished/closed/active, etc.)
+        // y excluir únicamente estados que representen eliminación/archivo/cancelación.
+  const excluded = new Set(['deleted', 'archived', 'cancelled', 'canceled', 'eliminada', 'eliminado', 'archivada', 'archivado', 'cancelada', 'cancelado']);
+        if (excluded.has(st)) return;
         const refRaw = task.createdAt || task.startAt || task.openAt || task.dueDate;
         const created = new Date(refRaw);
         if (semester !== 'all') {
@@ -1702,8 +1962,45 @@ export default function GradesPage() {
                               const found = subjects.find(su => String(su.id) === String(g.subjectId));
                               return found?.name || (g.subjectId ? String(g.subjectId) : '');
                             };
-                            const list = listAll.filter(g => (subjectFilter === 'all' ? nameOf(g) === subjName : true)).slice(0, 10);
-                            const rowAvg = list.length ? Math.round((list.reduce((acc, g) => acc + (Number(g.score) || 0), 0) / list.length) * 10) / 10 : null;
+                            // Filtro por asignatura (si corresponde)
+                            const listBySubject = listAll.filter(g => (subjectFilter === 'all' ? nameOf(g) === subjName : true));
+                            // Alinear con N1..N10 según orden de tareas/evaluaciones/pruebas por asignatura+sección
+                            const normSubj = (s?: string) => {
+                              const base = String(s || 'General')
+                                .normalize('NFD')
+                                .replace(/[\u0300-\u036f]/g, '')
+                                .toLowerCase()
+                                .replace(/\s+/g, ' ')
+                                .trim();
+                              return base.endsWith('s') ? base.slice(0, -1) : base;
+                            };
+                            const sectionIdForRow = String(assign?.sectionId || '');
+                            const keyForOrder = `${normSubj(subjName)}__${sectionIdForRow}`;
+                            const tasksOrder = loadPendingTasksBySubject.get(keyForOrder) || [];
+                            const list = (() => {
+                              if (tasksOrder.length === 0) {
+                                // Fallback: comportamiento previo (orden por fecha de nota)
+                                return listBySubject.slice(0, 10);
+                              }
+                              const arr: (TestGrade | undefined)[] = Array.from({ length: 10 }, () => undefined);
+                              // Mapear por testId para lookup rápido
+                              const byTestId = new Map<string, TestGrade>();
+                              listBySubject.forEach(g => byTestId.set(String(g.testId), g));
+                              for (let i = 0; i < Math.min(10, tasksOrder.length); i++) {
+                                const t: any = tasksOrder[i];
+                                const tg = t && byTestId.get(String(t.id));
+                                if (tg) arr[i] = tg;
+                              }
+                              // Si sobran notas huérfanas (sin tarea encontrada), colocarlas al final sin romper alineación existente
+                              const used = new Set(arr.filter(Boolean).map(g => String((g as TestGrade).testId)));
+                              const leftovers = listBySubject.filter(g => !used.has(String(g.testId)));
+                              for (let i = 0; i < arr.length && leftovers.length > 0; i++) {
+                                if (!arr[i]) arr[i] = leftovers.shift();
+                              }
+                              return arr as TestGrade[];
+                            })();
+                            const listDefined = (list || []).filter(Boolean) as TestGrade[];
+                            const rowAvg = listDefined.length ? Math.round((listDefined.reduce((acc, g) => acc + (Number(g.score) || 0), 0) / listDefined.length) * 10) / 10 : null;
                             const subjectName = subjName || (subjectFilter !== 'all' ? subjectFilter : '');
                             const courseSectionLabel = `${course?.name || ''} ${section?.name || ''}`.trim() || '—';
 

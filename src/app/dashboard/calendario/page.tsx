@@ -257,7 +257,7 @@ export default function AdminCalendarPage() {
     try {
       localStorage.setItem(SEM_KEY, JSON.stringify(semesters));
       try { window.dispatchEvent(new StorageEvent('storage', { key: SEM_KEY, newValue: JSON.stringify(semesters) })); } catch {}
-      toast({ title: 'Calendario guardado', description: 'Semestres actualizados correctamente.' });
+            toast({ title: 'Calendario guardado', description: 'Semestres actualizados correctamente.' });
     } catch (e) {
       toast({ title: 'Error al guardar', description: 'No se pudo guardar el calendario.', variant: 'destructive' });
     }
