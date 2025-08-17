@@ -1008,12 +1008,52 @@ export default function GradesPage() {
       const s = new Set<string>();
       const subj = new Set<string>();
       mine.forEach(a => {
-        if (a.courseId) c.add(a.courseId);
-        if (a.sectionId) s.add(a.sectionId);
-        // Soportar distintos nombres de campo
+        if (a.courseId) c.add(String(a.courseId));
+        if (a.sectionId) s.add(String(a.sectionId));
         const names: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
-        names.forEach(n => subj.add(n));
+        names.forEach(n => { if (n) subj.add(String(n)); });
       });
+      // Extender automáticamente con contenido creado por el profesor (tareas/evaluaciones/pruebas)
+      try {
+        const normalize = (x: any) => String(x || '').trim().toLowerCase();
+        const uid = String((user as any).id || '');
+        const uname = String(user.username || '');
+        const tks = JSON.parse(localStorage.getItem('smart-student-tasks') || '[]');
+        Array.isArray(tks) && tks.forEach((t: any) => {
+          const ownerMatch = normalize(t.assignedById) === normalize(uid) || normalize(t.assignedByName) === normalize(uname) || normalize(t.teacherId) === normalize(uid) || normalize(t.teacherName) === normalize(uname) || normalize(t.ownerId) === normalize(uid) || normalize(t.ownerUsername) === normalize(uname);
+          if (!ownerMatch) return;
+          if (t.courseId) c.add(String(t.courseId));
+          if (t.sectionId) s.add(String(t.sectionId));
+          const name = t.subject || t.subjectName;
+          if (name) subj.add(String(name));
+        });
+        const evals = JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]');
+        Array.isArray(evals) && evals.forEach((e: any) => {
+          const ownerMatch = normalize(e.assignedById) === normalize(uid) || normalize(e.assignedByName) === normalize(uname) || normalize(e.teacherId) === normalize(uid) || normalize(e.teacherName) === normalize(uname);
+          if (!ownerMatch) return;
+          if (e.courseId) c.add(String(e.courseId));
+          if (e.sectionId) s.add(String(e.sectionId));
+          const name = e.subject || e.subjectName;
+          if (name) subj.add(String(name));
+        });
+        // Pruebas (smart-student-tests*)
+        try {
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (!key || !key.startsWith('smart-student-tests')) continue;
+            const arr = JSON.parse(localStorage.getItem(key) || '[]');
+            if (!Array.isArray(arr)) continue;
+            arr.forEach((t: any) => {
+              const ownerMatch = normalize(t.ownerId) === normalize(uid) || normalize(t.ownerUsername) === normalize(uname);
+              if (!ownerMatch) return;
+              if (t.courseId) c.add(String(t.courseId));
+              if (t.sectionId) s.add(String(t.sectionId));
+              const name = t.subjectName || t.subject;
+              if (name) subj.add(String(name));
+            });
+          }
+        } catch {}
+      } catch {}
       return { courses: c, sections: s, subjects: subj };
     }
     // Estudiante
@@ -1029,7 +1069,7 @@ export default function GradesPage() {
     const opts: Option[] = [];
     // Crear opciones por cada sección permitida, mostrando Curso + Sección (ej. "1 Medio Z")
     sections.forEach(s => {
-      if (!allowed.sections.has(s.id)) return;
+      if (!allowed.sections.has(String(s.id))) return; // solo secciones activas del profesor
       const course = courseById.get(s.courseId);
       // Filtrado por nivel si aplica
       if (levelFilter !== 'all') {
@@ -1042,6 +1082,17 @@ export default function GradesPage() {
     // Orden alfab e9tico por etiqueta para consistencia
     return opts.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
   }, [sections, courseById, allowed, levelFilter]);
+
+  // Si el profesor solo tiene una sección visible, aplicarla automáticamente al combo
+  useEffect(() => {
+    try {
+      if (!user || user.role !== 'teacher') return;
+      const options = courseSectionOptions;
+      if (options.length === 1 && comboSectionId === 'all') {
+        setComboSectionId(String(options[0].value));
+      }
+    } catch {}
+  }, [user, courseSectionOptions]);
 
   // Secciones visibles según filtro y permisos (incluye nivel)
   const visibleSectionIds = useMemo(() => {
@@ -1076,16 +1127,105 @@ export default function GradesPage() {
       names.forEach(n => { if (n) nameSet.add(String(n)); });
     });
     let names = Array.from(nameSet);
-    if (user?.role === 'teacher' && allowed.subjects.size > 0) {
-      names = names.filter(n => allowed.subjects.has(n));
-    }
-    if (names.length === 0) {
-      names = Array.from(new Set(subjects.map(su => su.name)));
+    // Para profesor: limitar SIEMPRE a sus asignaturas activas; si no hay por sección visible, usar las de allowed
+    if (user?.role === 'teacher') {
+      if (allowed.subjects.size > 0) {
+        const allowedList = Array.from(allowed.subjects);
+        if (names.length === 0) names = allowedList; else names = names.filter(n => allowed.subjects.has(n));
+      }
+      // No hacer fallback a todas las asignaturas del sistema para profesor
+    } else if (user?.role === 'student') {
+      // Estudiante: si no hay subjects desde assignments (poco probable), fallback al catálogo global
+      if (names.length === 0) {
+        names = Array.from(new Set(subjects.map(su => su.name)));
+      }
+      // En estudiante mantenemos 'all' pero si hay solo su sección y nombres presentes, no agregamos nada más
+    } else {
+      if (names.length === 0) {
+        names = Array.from(new Set(subjects.map(su => su.name)));
+      }
     }
     names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
     names.forEach(n => opts.push({ value: n, label: n }));
     return opts;
   }, [translate, visibleSectionIds, teacherAssignments, user, allowed.subjects, subjects]);
+
+  // Niveles permitidos para el profesor según sus secciones activas
+  const teacherLevelsAllowed = useMemo(() => {
+    const set = new Set<'basica' | 'media'>();
+    try {
+      if (user?.role === 'admin') { set.add('basica'); set.add('media'); return set; }
+      // 1) Derivar por secciones explícitamente permitidas (aplica a profesor y estudiante)
+      sections.forEach(sec => {
+        if (!allowed.sections.has(String(sec.id))) return;
+        const course = courseById.get(String(sec.courseId));
+        const lvl = getCourseLevel(course?.name || undefined);
+        if (lvl) set.add(lvl);
+      });
+      // 2) Complementar solo para profesor con teacherAssignments cuando falte info
+      if (user?.role === 'teacher' && set.size === 0) {
+        try {
+          teacherAssignments.forEach(a => {
+            if (!a) return;
+            if (a.sectionId) {
+              const sec = sections.find(s => String(s.id) === String(a.sectionId));
+              const crs = sec ? courseById.get(String(sec.courseId)) : undefined;
+              const lvl = getCourseLevel(crs?.name || undefined);
+              if (lvl) set.add(lvl);
+            }
+            if (a.courseId) {
+              const crs = courseById.get(String(a.courseId));
+              const lvl = getCourseLevel(crs?.name || undefined);
+              if (lvl) set.add(lvl);
+            }
+          });
+        } catch {}
+      }
+      // Si aún no se pudo derivar, no asumir ambos a menos que sea estrictamente necesario.
+      if (set.size === 0) { set.add('basica'); set.add('media'); }
+    } catch { set.add('basica'); set.add('media'); }
+    return set;
+  }, [user, allowed.sections, sections, courseById, teacherAssignments]);
+
+  // Pre-filtro de nivel para profesor: si solo tiene un nivel (básica o media), fijarlo automáticamente
+  useEffect(() => {
+    try {
+      if (!user || user.role !== 'teacher') return;
+      // Derivar niveles desde secciones permitidas
+      const levels = new Set<'basica' | 'media'>();
+      sections.forEach(sec => {
+        if (!allowed.sections.has(String(sec.id))) return;
+        const course = courseById.get(String(sec.courseId));
+        const lvl = getCourseLevel(course?.name || undefined);
+        if (lvl) levels.add(lvl);
+      });
+      if (levels.size === 1) {
+        const only = Array.from(levels)[0];
+        if (levelFilter !== only) setLevelFilter(only);
+      }
+    } catch {}
+  }, [user, allowed.sections, sections, courseById]);
+
+  // Auto-selección para estudiante: nivel/curso/sección/estudiante propios
+  useEffect(() => {
+    try {
+      if (!user || user.role !== 'student') return;
+      const assign = studentAssignments.find(a => String(a.studentId) === String((user as any).id) || String(a.studentUsername) === String(user.username));
+      if (!assign || !assign.sectionId) return;
+      const sec = sections.find(s => String(s.id) === String(assign.sectionId));
+      if (!sec) return;
+      const course = courseById.get(String(sec.courseId));
+      const lvl = getCourseLevel(course?.name || undefined);
+      if (lvl && levelFilter !== lvl) setLevelFilter(lvl);
+      const secId = String(sec.id);
+      const courseId = String(sec.courseId);
+      if (comboSectionId !== secId) setComboSectionId(secId);
+      if (cascadeSectionId !== secId) setCascadeSectionId(secId);
+      if (cascadeCourseId !== courseId) setCascadeCourseId(courseId);
+      if (String(studentFilter) !== String((user as any).id)) setStudentFilter(String((user as any).id));
+      // No forzar subjectFilter; mantener 'all' para ver todas las asignaturas disponibles
+    } catch {}
+  }, [user, studentAssignments, sections, courseById]);
 
   // Estudiantes reales de Gestión de Usuarios para las secciones visibles
   const studentsInView = useMemo(() => {
@@ -1147,7 +1287,7 @@ export default function GradesPage() {
       return { start, end } as { start?: Date; end?: Date };
     };
     const sameDayFloor = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    try {
+  try {
       const tks = JSON.parse(localStorage.getItem('smart-student-tasks') || '[]');
       tks.forEach((t: any) => {
         // Para N1..N10 y clasificación temporal usamos createdAt como fuente primaria (evita desajustes de dueDate)
@@ -1178,6 +1318,28 @@ export default function GradesPage() {
       } catch {}
     } catch {}
 
+    // Índices de ayuda para profesor: asignaturas por sección
+    const norm = (s: string) => String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    const subjNameById = new Map<string, string>();
+    subjects.forEach(su => { subjNameById.set(String(su.id), String(su.name)); });
+    const teacherSubjectsBySection = new Map<string, Set<string>>();
+    if (user?.role === 'teacher') {
+      teacherAssignments.forEach(a => {
+        const isMine = String(a.teacherId) === String((user as any)?.id) || String(a.teacherUsername) === String(user?.username);
+        if (!isMine || !a.sectionId) return;
+        const secId = String(a.sectionId);
+        if (!teacherSubjectsBySection.has(secId)) teacherSubjectsBySection.set(secId, new Set<string>());
+        const set = teacherSubjectsBySection.get(secId)!;
+        const list: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
+        list.forEach(n => { if (n) set.add(norm(String(n))); });
+      });
+    }
+
   const list = grades.filter(g => {
       // Filtrar por sección visible; si no hay sectionId en la nota, inferir por asignación del estudiante
       if (g.sectionId) {
@@ -1187,6 +1349,18 @@ export default function GradesPage() {
         const assign = studentAssignments.find(as => String(as.studentId) === String(g.studentId) || String(as.studentUsername) === String(g.studentId));
         const secId = assign?.sectionId ? String(assign.sectionId) : null;
         if (!secId || !visibleSectionIds.has(secId)) return false;
+      }
+      // Para profesor: restringir a sus asignaturas asignadas en esa sección
+      if (user?.role === 'teacher') {
+        const secId = String(g.sectionId || (() => {
+          const assign = studentAssignments.find(as => String(as.studentId) === String(g.studentId) || String(as.studentUsername) === String(g.studentId));
+          return assign?.sectionId ?? '';
+        })());
+        const allowedNames = teacherSubjectsBySection.get(secId);
+        if (allowedNames && allowedNames.size > 0) {
+          const name = subjNameById.get(String(g.subjectId)) || String(g.subjectId || '');
+          if (!allowedNames.has(norm(name))) return false;
+        }
       }
       if (subjectFilter !== 'all') {
         const found = subjects.find(su => String(su.id) === String(g.subjectId));
@@ -1294,6 +1468,26 @@ export default function GradesPage() {
     };
     const selectedSectionId = cascadeSectionId ? String(cascadeSectionId) : (comboSectionId !== 'all' ? comboSectionId : null);
     const selectedCourseId = cascadeCourseId ? String(cascadeCourseId) : (selectedSectionId ? String(sections.find(s => String(s.id) === selectedSectionId)?.courseId || '') : null);
+    // Preparar mapa de asignaturas permitidas por sección para el profesor
+    const norm = (s: string) => String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    const teacherSubjectsBySection = new Map<string, Set<string>>();
+    if (user?.role === 'teacher') {
+      teacherAssignments.forEach(a => {
+        const isMine = String(a.teacherId) === String((user as any)?.id) || String(a.teacherUsername) === String(user?.username);
+        if (!isMine || !a.sectionId) return;
+        const secId = String(a.sectionId);
+        if (!teacherSubjectsBySection.has(secId)) teacherSubjectsBySection.set(secId, new Set<string>());
+        const set = teacherSubjectsBySection.get(secId)!;
+        const list: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
+        list.forEach(n => { if (n) set.add(norm(String(n))); });
+      });
+    }
+
     return list.filter(task => {
       let sid = deriveSectionId(task);
       const courseId = task.courseId ? String(task.courseId) : null;
@@ -1361,6 +1555,14 @@ export default function GradesPage() {
       }
   if (sid && !secsVisible.has(sid)) return false;
       if (!sid && selectedSectionId) return false;
+      // Restringir a asignaturas del profesor por sección si aplica
+      if (user?.role === 'teacher') {
+        const allowedSet = sid ? teacherSubjectsBySection.get(String(sid)) : undefined;
+        if (allowedSet && allowedSet.size > 0) {
+          const subjOk = allowedSet.has(norm(String(task.subject)));
+          if (!subjOk) return false;
+        }
+      }
       if (subjectFilter !== 'all' && String(task.subject || '').toLowerCase() !== subjectFilter.toLowerCase()) return false;
       if (studentFilter !== 'all' && task.assignedTo === 'student') {
         const ids = (task.assignedStudentIds || []).map(String);
@@ -1713,14 +1915,27 @@ export default function GradesPage() {
                 <div>
                   <div className="text-xs text-muted-foreground mb-2">{tr('levels', 'Niveles')}</div>
                   <div className="flex items-center gap-2">
-                    <Badge
-                      onClick={() => { const next = levelFilter === 'basica' ? 'all' : 'basica'; setLevelFilter(next); setCascadeCourseId(null); setCascadeSectionId(null); setCascadeSubject(null); setComboSectionId('all'); setSubjectFilter('all'); setStudentFilter('all'); }}
-                      className={`cursor-pointer select-none rounded-full px-3 py-1 ${levelFilter === 'basica' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-200 dark:border-indigo-600'}`}
-                    >{tr('basicLevel', 'Básica')}</Badge>
-                    <Badge
-                      onClick={() => { const next = levelFilter === 'media' ? 'all' : 'media'; setLevelFilter(next); setCascadeCourseId(null); setCascadeSectionId(null); setCascadeSubject(null); setComboSectionId('all'); setSubjectFilter('all'); setStudentFilter('all'); }}
-                      className={`cursor-pointer select-none rounded-full px-3 py-1 ${levelFilter === 'media' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-200 dark:border-indigo-600'}`}
-                    >{tr('middleLevel', 'Media')}</Badge>
+                    {(() => {
+                      const canShowBasica = teacherLevelsAllowed.has('basica') || user?.role === 'admin';
+                      const canShowMedia = teacherLevelsAllowed.has('media') || user?.role === 'admin';
+                      const isStudent = user?.role === 'student';
+                      return (
+                        <>
+                          {canShowBasica && (
+                            <Badge
+                              onClick={() => { if (isStudent) return; const next = levelFilter === 'basica' ? 'all' : 'basica'; setLevelFilter(next); setCascadeCourseId(null); setCascadeSectionId(null); setCascadeSubject(null); setComboSectionId('all'); setSubjectFilter('all'); setStudentFilter('all'); }}
+                              className={`cursor-pointer select-none rounded-full px-3 py-1 ${levelFilter === 'basica' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-200 dark:border-indigo-600'}`}
+                            >{tr('basicLevel', 'Básica')}</Badge>
+                          )}
+                          {canShowMedia && (!isStudent) && (
+                            <Badge
+                              onClick={() => { const next = levelFilter === 'media' ? 'all' : 'media'; setLevelFilter(next); setCascadeCourseId(null); setCascadeSectionId(null); setCascadeSubject(null); setComboSectionId('all'); setSubjectFilter('all'); setStudentFilter('all'); }}
+                              className={`cursor-pointer select-none rounded-full px-3 py-1 ${levelFilter === 'media' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-200 dark:border-indigo-600'}`}
+                            >{tr('middleLevel', 'Media')}</Badge>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -1731,6 +1946,20 @@ export default function GradesPage() {
                     <div className="flex flex-wrap gap-2">
                       {courses
                         .filter(c => getCourseLevel(c.name) === levelFilter)
+                        .filter(c => {
+                          if (user?.role === 'teacher') {
+                            const hasActiveSection = sections.some(s => String(s.courseId) === String(c.id) && allowed.sections.has(String(s.id)));
+                            return hasActiveSection;
+                          }
+                          if (user?.role === 'student') {
+                            // Solo su curso
+                            const myAssign = studentAssignments.find(a => String(a.studentId) === String((user as any).id) || String(a.studentUsername) === String(user?.username));
+                            if (!myAssign) return false;
+                            const mySection = sections.find(s => String(s.id) === String(myAssign.sectionId));
+                            return String(mySection?.courseId) === String(c.id);
+                          }
+                          return true;
+                        })
                         .sort((a, b) => {
                           const ra = courseRank(a.name);
                           const rb = courseRank(b.name);
@@ -1768,6 +1997,14 @@ export default function GradesPage() {
                           list = list.filter(s => s.courseId === cascadeCourseId);
                         } else if (levelFilter !== 'all') {
                           list = list.filter(s => getCourseLevel(courseById.get(s.courseId)?.name) === levelFilter);
+                        }
+                        // Restringir a secciones activas del profesor
+                        if (user?.role === 'teacher') {
+                          list = list.filter(s => allowed.sections.has(String(s.id)));
+                        } else if (user?.role === 'student') {
+                          // Solo su sección
+                          const myAssign = studentAssignments.find(a => String(a.studentId) === String((user as any).id) || String(a.studentUsername) === String(user?.username));
+                          list = myAssign ? list.filter(s => String(s.id) === String(myAssign.sectionId)) : [];
                         }
                         list.sort((a, b) => {
                           const ca = courseById.get(a.courseId)?.name || '';
@@ -1810,13 +2047,29 @@ export default function GradesPage() {
                     <div className="flex flex-wrap gap-2">
                       {(() => {
                         const names = new Set<string>();
-                        teacherAssignments.forEach(a => {
-                          if (String(a.sectionId) !== String(cascadeSectionId)) return;
-                          const list: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
-                          list.forEach(n => { if (n) names.add(String(n)); });
-                        });
+                        if (user?.role === 'teacher') {
+                          // Solo las asignaturas del profesor logueado para la sección
+                          teacherAssignments.forEach(a => {
+                            const isMine = (String(a.teacherId) === String((user as any)?.id)) || (String(a.teacherUsername) === String(user?.username));
+                            if (!isMine) return;
+                            if (String(a.sectionId) !== String(cascadeSectionId)) return;
+                            const list: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
+                            list.forEach(n => { if (n) names.add(String(n)); });
+                          });
+                        } else {
+                          // Admin: sumar todas las asignaturas asignadas en esa sección (cualquier profesor)
+                          teacherAssignments.forEach(a => {
+                            if (String(a.sectionId) !== String(cascadeSectionId)) return;
+                            const list: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
+                            list.forEach(n => { if (n) names.add(String(n)); });
+                          });
+                          // Si no hay en assignments, usar catálogo global de subjects
+                          if (names.size === 0) {
+                            subjects.forEach(su => { if (su?.name) names.add(String(su.name)); });
+                          }
+                        }
                         const items = Array.from(names).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-                        return items.length > 0 ? items : ['General'];
+                        return items;
                       })().map(n => (
                         <button
                           key={n}
@@ -1831,8 +2084,8 @@ export default function GradesPage() {
                   </div>
                 )}
 
-                {/* Estudiantes de la sección (con selección/toggle) */}
-                {cascadeSectionId && (
+                {/* Estudiantes de la sección (con selección/toggle) - oculto para estudiante */}
+                {cascadeSectionId && user?.role !== 'student' && (
                   <div>
                     <div className="text-xs text-muted-foreground mb-2">{tr('students', 'Estudiantes')}</div>
                     <div className="flex flex-wrap gap-2">
@@ -1901,13 +2154,33 @@ export default function GradesPage() {
               subjectsToRender = [cascadeSubject];
             } else {
               const nameSet = new Set<string>();
-              teacherAssignments.forEach(a => {
-                if (!a || !a.sectionId || !visibleSectionIds.has(String(a.sectionId))) return;
-                const names: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
-                names.forEach(n => { if (n) nameSet.add(String(n)); });
-              });
-              if (nameSet.size === 0) {
-                subjects.forEach(su => { if (su?.name) nameSet.add(String(su.name)); });
+              if (user?.role === 'teacher') {
+                // Solo asignaturas del profesor logueado para secciones visibles
+                teacherAssignments.forEach(a => {
+                  const isMine = String(a.teacherId) === String((user as any)?.id) || String(a.teacherUsername) === String(user?.username);
+                  if (!isMine || !a.sectionId || !visibleSectionIds.has(String(a.sectionId))) return;
+                  const names: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
+                  names.forEach(n => { if (n) nameSet.add(String(n)); });
+                });
+              } else if (user?.role === 'student') {
+                // Estudiante: todas las asignaturas asignadas en su sección (cualquier profesor)
+                teacherAssignments.forEach(a => {
+                  if (!a || !a.sectionId || !visibleSectionIds.has(String(a.sectionId))) return;
+                  const names: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
+                  names.forEach(n => { if (n) nameSet.add(String(n)); });
+                });
+                if (nameSet.size === 0) {
+                  subjects.forEach(su => { if (su?.name) nameSet.add(String(su.name)); });
+                }
+              } else {
+                teacherAssignments.forEach(a => {
+                  if (!a || !a.sectionId || !visibleSectionIds.has(String(a.sectionId))) return;
+                  const names: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
+                  names.forEach(n => { if (n) nameSet.add(String(n)); });
+                });
+                if (nameSet.size === 0) {
+                  subjects.forEach(su => { if (su?.name) nameSet.add(String(su.name)); });
+                }
               }
               subjectsToRender = Array.from(nameSet).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
             }

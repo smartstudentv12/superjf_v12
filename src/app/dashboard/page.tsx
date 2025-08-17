@@ -177,7 +177,7 @@ const featureCards = [
     btnKey: 'cardGradesBtn',
     targetPage: '/dashboard/calificaciones',
     icon: BarChart3,
-  colorClass: 'emerald',
+  colorClass: 'indigo',
     showBadge: false,
   },
 ];
@@ -260,7 +260,7 @@ const teacherCards = [
     btnKey: 'cardGradesBtn',
     targetPage: '/dashboard/calificaciones',
     icon: BarChart3,
-  colorClass: 'emerald',
+  colorClass: 'indigo',
     showBadge: false,
   },
 ];
@@ -1616,6 +1616,8 @@ export default function DashboardHomePage() {
             {renderFeatureCard(featureCards.find(c => c.titleKey === 'cardCommunicationsStudentTitle'))}
             {/* Asistencia y Estadísticas (desde teacherCards) */}
             {renderTeacherCard(teacherCards.find(c => c.titleKey === 'cardAttendanceTitle'))}
+            {/* Calificaciones para profesores: misma página que Admin, justo después de Asistencia */}
+            {renderTeacherCard(teacherCards.find(c => c.titleKey === 'cardGradesTitle'))}
             {renderTeacherCard(teacherCards.find(c => c.titleKey === 'cardStatisticsTitle'))}
           </div>
         </>
