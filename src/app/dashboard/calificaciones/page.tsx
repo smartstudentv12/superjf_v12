@@ -1647,6 +1647,18 @@ export default function GradesPage() {
       // Unificar plural simple (e.g., matematica(s))
       return base.endsWith('s') ? base.slice(0, -1) : base;
     };
+    // Resolver nombre canónico de asignatura desde id o nombre, eliminando acentos y plural simple
+    const subjectNameFrom = (obj: any): string => {
+      try {
+        const byId = obj?.subjectId ? subjects.find(su => String(su.id) === String(obj.subjectId))?.name : undefined;
+        const name = byId || obj?.subjectName || obj?.subject || 'General';
+        return name;
+      } catch { return String(obj?.subject || obj?.subjectName || 'General'); }
+    };
+    // Identidad del profesor logueado para filtros de autoría
+    const uid = String((user as any)?.id || '');
+    const uname = String(user?.username || '');
+    const nl = (v: any) => String(v ?? '').trim().toLowerCase();
     
     try {
       // Cargar tareas del localStorage
@@ -1669,7 +1681,7 @@ export default function GradesPage() {
         } catch {}
         return acc;
       })();
-      const grades = JSON.parse(localStorage.getItem('smart-student-test-grades') || '[]');
+  const grades = JSON.parse(localStorage.getItem('smart-student-test-grades') || '[]');
       
   // Combinar tareas y evaluaciones
   const allTasks = [
@@ -1702,7 +1714,7 @@ export default function GradesPage() {
       };
 
       // Derivar sección SIN expansión y respetar filtros activos
-      const sectionsLS = JSON.parse(localStorage.getItem('smart-student-sections') || '[]');
+  const sectionsLS = JSON.parse(localStorage.getItem('smart-student-sections') || '[]');
       const assignsLS = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
       const activeTasks: any[] = [];
       const activeSectionFilter = (comboSectionId && comboSectionId !== 'all') ? comboSectionId : (cascadeSectionId ? String(cascadeSectionId) : null);
@@ -1757,10 +1769,31 @@ export default function GradesPage() {
             }
           }
         }
-        // No adivinar por "única sección": devolver null si no se puede determinar fehacientemente.
+        // 🆕 Fallback seguro cuando solo hay UNA sección visible (típico en profesor):
+        // si no se pudo derivar sección pero el contexto visible tiene exactamente una sección,
+        // asignamos esa sección para que las burbujas N se alineen correctamente.
+        try {
+          const list = Array.from(visibleSectionIds);
+          if (list.length === 1) {
+            return String(list[0]);
+          }
+        } catch {}
+        // No adivinar en escenarios con múltiples secciones visibles.
         return null;
       };
   allTasks.forEach(task => {
+        // Si es profesor, incluir solamente tareas/evaluaciones/pruebas creadas por él
+        if (user?.role === 'teacher') {
+          const isMineTask = (
+            nl(task.assignedById) === nl(uid) ||
+            nl(task.assignedByName) === nl(uname) ||
+            nl(task.teacherId) === nl(uid) ||
+            nl(task.teacherName) === nl(uname) ||
+            nl(task.ownerId) === nl(uid) ||
+            nl(task.ownerUsername) === nl(uname)
+          );
+          if (!isMineTask) return;
+        }
         const st = String(task.status || '').toLowerCase();
         // Mostrar burbujas por "existencia" de la tarea/evaluación/prueba y no por si está pendiente.
         // Incluir todos los estados (pending/submitted/reviewed/delivered/finished/closed/active, etc.)
@@ -1827,7 +1860,7 @@ export default function GradesPage() {
       
       // Agrupar por asignatura + sección
       activeTasks.forEach(task => {
-        const subject = normSubj(task.subject || task.subjectName || 'General');
+        const subject = normSubj(subjectNameFrom(task));
         const secId = String(task.sectionId);
         const key = `${subject}__${secId}`;
         if (!tasksByKey.has(key)) tasksByKey.set(key, []);
@@ -1845,7 +1878,21 @@ export default function GradesPage() {
     }
     
   return tasksByKey;
-  }, [visibleSectionIds, refreshTick, semester, semestersCfg]);
+  }, [
+    visibleSectionIds,
+    refreshTick,
+    semester,
+    semestersCfg,
+    user,
+    subjects,
+    teacherAssignments,
+    // Recalcular cuando cambie la selección de curso/sección (profesor/estudiante)
+    comboSectionId,
+    cascadeSectionId,
+    cascadeCourseId,
+    // Incluye cursos ya que se usan para resolver etiquetas/derivar secciones
+    courses,
+  ]);
 
   // (Eliminado) Generador de notas demo
 
@@ -2286,9 +2333,11 @@ export default function GradesPage() {
                                   </td>
                                   {/* N1..N10 en la fila azul */}
                                   {Array.from({ length: 10 }).map((_, i) => {
-                                    const isAdmin = String(user?.role || '').toLowerCase() === 'admin';
+                                    const role = String(user?.role || '').toLowerCase();
                                     const sectionSelected = Boolean(((comboSectionId && comboSectionId !== 'all') || cascadeSectionId));
-                                    const showBubbles = isAdmin && sectionSelected;
+                                    const hasSectionContext = Boolean(section?.id);
+                                    // Admin: requiere sección seleccionada explícitamente; Profesor/Estudiante: basta con contexto de sección en la fila
+                                    const showBubbles = role === 'admin' ? (sectionSelected && hasSectionContext) : hasSectionContext;
                                     const pendingTask = showBubbles ? getPendingTaskForColumn(i, subjName || '', section?.id) : null;
                                     const bubble = pendingTask?.taskType === 'evaluacion'
                                       ? { bg: 'bg-purple-600', text: 'text-white', title: 'Evaluación', icon: '📊' }
