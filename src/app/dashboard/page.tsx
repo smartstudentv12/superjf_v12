@@ -241,7 +241,7 @@ const teacherCards = [
     btnKey: 'cardAttendanceBtn',
     targetPage: '/dashboard/asistencia',
     icon: UserCheck,
-    colorClass: 'indigo',
+  colorClass: 'emerald',
   showBadge: true,
   },
   {
