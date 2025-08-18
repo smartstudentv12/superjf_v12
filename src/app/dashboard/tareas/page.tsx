@@ -34,6 +34,7 @@
     description: string;
     subject: string; // This might become subjectId if subjects get their own store
     course: string; // This will become courseId
+  sectionId?: string; // ✅ NEW: explicit section linkage to avoid cross-section replication
     courseSectionId?: string; // 🆕 NUEVO: ID combinado para preservar curso Y sección
     assignedById: string; // Changed from assignedBy (teacher username)
     assignedByName: string; // teacher display name (can be kept for convenience or fetched)
@@ -711,6 +712,19 @@
               .filter((id: string | null) => id !== null) as string[];
             delete (migratedTask as any).assignedStudents;
             tasksModified = true;
+          }
+
+          // Backfill sectionId from courseSectionId if missing (prevents cross-section replication)
+          if (!(migratedTask as any).sectionId && (migratedTask as any).courseSectionId) {
+            try {
+              const cs = String((migratedTask as any).courseSectionId || '');
+              const parts = cs.split('-');
+              // Expect combined id of two UUIDs => 10 parts (5 + 5)
+              if (parts.length === 10) {
+                (migratedTask as any).sectionId = parts.slice(5).join('-');
+                tasksModified = true;
+              }
+            } catch {}
           }
           // Course is expected to be courseId, no direct migration here, assumed to be correct from creation
           return migratedTask;
@@ -2059,7 +2073,7 @@
         return;
       }
 
-      // CORRECCIÓN: Extraer courseId Y preservar el ID combinado completo
+  // CORRECCIÓN: Extraer courseId Y preservar el ID combinado completo
       const availableCourses = getAvailableCoursesWithNames();
       const selectedCourse = availableCourses.find(course => course.id === formData.course);
       
@@ -2071,6 +2085,18 @@
       const actualCourseId = selectedCourse && selectedCourse.courseId ? selectedCourse.courseId : formData.course;
       // Preservar el ID combinado completo para mostrar curso y sección correctamente
       const courseSectionId = formData.course; // ID combinado completo
+      // Derivar sectionId explícito desde el ID combinado (formato: courseId-sectionId)
+      let derivedSectionId: string | undefined = undefined;
+      try {
+        const parts = String(courseSectionId || '').split('-');
+        if (parts.length === 10) {
+          derivedSectionId = parts.slice(5).join('-');
+        } else if (selectedCourse && selectedCourse.sectionId) {
+          derivedSectionId = String(selectedCourse.sectionId);
+        } else if (String(courseSectionId || '').includes('seccion-')) {
+          derivedSectionId = String(courseSectionId).split('seccion-')[1];
+        }
+      } catch {}
 
       const taskId = `task_${Date.now()}`;
       const newTask: Task = {
@@ -2079,6 +2105,7 @@
         description: formData.description,
         subject: formData.subject, // This might become subjectId later
         course: actualCourseId, // Mantener courseId para compatibilidad
+  sectionId: derivedSectionId,
         courseSectionId: courseSectionId, // 🆕 NUEVO: Preservar ID combinado
         assignedById: user?.id || '', // Use user ID
         assignedByName: user?.displayName || '', // Keep for display convenience
@@ -2947,7 +2974,7 @@
         return;
       }
 
-      // CORRECCIÓN: Extraer courseId Y preservar el ID combinado completo
+  // CORRECCIÓN: Extraer courseId Y preservar el ID combinado completo
       const availableCourses = getAvailableCoursesWithNames();
       const selectedCourse = availableCourses.find(course => course.id === formData.course);
       
@@ -2959,6 +2986,18 @@
       const actualCourseId = selectedCourse && selectedCourse.courseId ? selectedCourse.courseId : formData.course;
       // Preservar el ID combinado completo para mostrar curso y sección correctamente
       const courseSectionId = formData.course; // ID combinado completo
+      // Derivar sectionId explícito desde el ID combinado (formato: courseId-sectionId)
+      let derivedSectionId: string | undefined = undefined;
+      try {
+        const parts = String(courseSectionId || '').split('-');
+        if (parts.length === 10) {
+          derivedSectionId = parts.slice(5).join('-');
+        } else if (selectedCourse && selectedCourse.sectionId) {
+          derivedSectionId = String(selectedCourse.sectionId);
+        } else if (String(courseSectionId || '').includes('seccion-')) {
+          derivedSectionId = String(courseSectionId).split('seccion-')[1];
+        }
+      } catch {}
 
       const updatedTask: Task = {
         ...selectedTask,
@@ -2966,6 +3005,7 @@
         description: formData.description,
         subject: formData.subject, // Might become subjectId
         course: actualCourseId, // Mantener courseId para compatibilidad
+  sectionId: derivedSectionId,
         courseSectionId: courseSectionId, // 🆕 NUEVO: Preservar ID combinado
         assignedTo: formData.assignedTo,
         assignedStudentIds: formData.assignedTo === 'student' ? formData.assignedStudentIds : undefined, // Use assignedStudentIds

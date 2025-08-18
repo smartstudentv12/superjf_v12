@@ -717,18 +717,46 @@ export default function GradesPage() {
         const statusRaw = String(t.status || '').toLowerCase();
         const status = statusRaw || 'pending';
         const assignedTo = (t.assignedTo === 'student') ? 'student' : 'course';
+
+        // Normalizador: si viene courseSectionId compuesto (curso-uuid + sección-uuid), separarlo
+        const parseComposite = (val?: string | null) => {
+          if (!val || typeof val !== 'string') return null as null | { c: string; s: string };
+          const parts = val.split('-');
+          // UUID v4: 5 bloques; compuesto curso+sección => 10 bloques
+          if (parts.length >= 10) {
+            const c = parts.slice(0, 5).join('-');
+            const s = parts.slice(5, 10).join('-');
+            if (c && s) return { c, s };
+          }
+          // También soportar formato con separador '::'
+          if (val.includes('::')) {
+            const [c, s] = val.split('::');
+            if (c && s) return { c, s };
+          }
+          return null;
+        };
+
+        let sectionId: string | null = t.sectionId ?? t.courseSectionId ?? null;
+        let courseId: string | null = t.courseId ?? null;
+        const comp = parseComposite(String(t.courseSectionId ?? ''));
+        if (comp) {
+          // Si llega compuesto, priorizar IDs reales
+          courseId = courseId ?? comp.c;
+          sectionId = sectionId && sectionId !== String(t.courseSectionId) ? String(sectionId) : comp.s;
+        }
+
         return {
           id,
           title: String(t.title || t.name || 'Tarea'),
           description: String(t.description || ''),
           subject: String(t.subject || t.subjectName || t.subjectId || 'General'),
           course: String(t.course || t.courseName || t.courseId || ''),
-          courseId: t.courseId ?? null,
+          courseId: courseId ?? null,
           assignedById: String(t.assignedById || t.teacherId || t.ownerId || ''),
           assignedByName: String(t.assignedByName || t.teacherName || t.ownerUsername || ''),
           assignedTo,
           assignedStudentIds: Array.isArray(t.assignedStudentIds) ? t.assignedStudentIds.map(String) : undefined,
-          sectionId: t.sectionId ?? t.courseSectionId ?? null,
+          sectionId: sectionId ?? null,
           dueDate: String(t.dueDate || t.closeAt || new Date().toISOString()),
           createdAt: String(t.createdAt || t.openAt || new Date().toISOString()),
           status,
@@ -1127,13 +1155,12 @@ export default function GradesPage() {
       names.forEach(n => { if (n) nameSet.add(String(n)); });
     });
     let names = Array.from(nameSet);
-    // Para profesor: limitar SIEMPRE a sus asignaturas activas; si no hay por sección visible, usar las de allowed
+    // Profesor: mostrar TODAS las asignaturas disponibles del curso (secciones visibles).
+    // Si no hay asignaturas desde teacherAssignments (catálogo vacío para esas secciones), usar el catálogo global.
     if (user?.role === 'teacher') {
-      if (allowed.subjects.size > 0) {
-        const allowedList = Array.from(allowed.subjects);
-        if (names.length === 0) names = allowedList; else names = names.filter(n => allowed.subjects.has(n));
+      if (names.length === 0) {
+        names = Array.from(new Set(subjects.map(su => su.name)));
       }
-      // No hacer fallback a todas las asignaturas del sistema para profesor
     } else if (user?.role === 'student') {
       // Estudiante: si no hay subjects desde assignments (poco probable), fallback al catálogo global
       if (names.length === 0) {
@@ -1426,7 +1453,19 @@ export default function GradesPage() {
     const startEndFor = (cfg: any, which: '1' | '2') => { const start=parseYmdLocal(which==='1'?cfg?.first?.start:cfg?.second?.start); const end=parseYmdLocal(which==='1'?cfg?.first?.end:cfg?.second?.end); return {start,end}; };
     const sameDayFloor = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
     const deriveSectionId = (task: any): string | null => {
-      if (task.sectionId) return String(task.sectionId);
+      if (task.sectionId) {
+        // Normalizar si viene como compuesto curso+sección
+        const raw = String(task.sectionId);
+        const parts = raw.split('-');
+        if (parts.length >= 10) {
+          return parts.slice(5, 10).join('-');
+        }
+        if (raw.includes('::')) {
+          const segs = raw.split('::');
+          if (segs[1]) return String(segs[1]);
+        }
+        return String(task.sectionId);
+      }
       if (task.assignedTo === 'student' && Array.isArray(task.assignedStudentIds) && task.assignedStudentIds.length > 0) {
         const sid = String(task.assignedStudentIds[0]);
         const asg = studentAssignments.find(a => String(a.studentId) === sid || String(a.studentUsername) === sid);
@@ -1493,14 +1532,10 @@ export default function GradesPage() {
       const courseId = task.courseId ? String(task.courseId) : null;
       // 🔁 Fallback: si no se logró derivar sección pero el usuario seleccionó una sección
       // y la tarea/evaluación corresponde al mismo curso (o es 'course' sin courseId), asignar esa sección.
-      if (!sid && selectedSectionId) {
+    if (!sid && selectedSectionId) {
         const selSec = sections.find(s => String(s.id) === selectedSectionId);
         const selCourseId = selSec ? String(selSec.courseId) : null;
         if (selCourseId) {
-          const courseName = courses.find(c => String(c.id) === selCourseId)?.name?.toLowerCase() || '';
-          const taskCourseName = String(task.course || '').toLowerCase();
-          const matchesCourseId = courseId && selCourseId === String(courseId);
-          const matchesCourseName = !courseId && taskCourseName && courseName && taskCourseName.includes(courseName);
           // Solo permitir fallback si hay coincidencia fuerte por courseId o por nombre+letra en título.
           const letterFromTitle = (() => {
             const t = String((task as any).title || '');
@@ -1510,7 +1545,9 @@ export default function GradesPage() {
           })();
           const selectedLetter = selSec?.name ? String(selSec.name).toUpperCase() : undefined;
           const strongByTitle = selectedLetter && letterFromTitle && selectedLetter === letterFromTitle;
-          if (matchesCourseId || strongByTitle || matchesCourseName) {
+      // ⚠️ Bloqueo: NO forzar sección solo por coincidencia de courseId (provocaba réplicas entre secciones)
+      // Solo aplicar fallback cuando el título contiene explícitamente la letra de la sección seleccionada.
+      if (strongByTitle) {
             sid = selectedSectionId;
           }
         }
@@ -1735,7 +1772,7 @@ export default function GradesPage() {
               if (sec) return String(sec.id);
             }
         }
-        // 🔄 NUEVO: intentar resolver mediante task.course (puede ser id de sección, id de curso o etiqueta "Curso Sección")
+        // Solo aceptar task.course si es un sectionId directo o etiqueta EXACTA "Curso Sección"; no por coincidencias parciales del nombre de curso.
         if (task.course) {
           const norm = (v: string) => v
             .normalize('NFD')
@@ -1758,16 +1795,7 @@ export default function GradesPage() {
               const labelNorm = norm(label);
               if (label && labelNorm === courseValNorm) return String(s.id);
             }
-          // 3. Si courseVal es un courseId y podemos extraer letra desde título al final " - A" / "(A)"
-          const courseObj = courses.find((c: any) => String(c.id) === courseVal);
-          if (courseObj && task.title) {
-            const m = String(task.title).match(/\s-\s([A-ZÑ])$/) || String(task.title).match(/\(([A-ZÑ])\)$/);
-            const letter = m?.[1];
-            if (letter) {
-              const sec = sectionsLS.find((s: any) => String(s.courseId) === String(courseObj.id) && String(s.name).toUpperCase() === letter);
-              if (sec) return String(sec.id);
-            }
-          }
+          // 3. No adivinar por nombre parcial de curso sin sección
         }
         // 🆕 Fallback seguro cuando solo hay UNA sección visible (típico en profesor):
         // si no se pudo derivar sección pero el contexto visible tiene exactamente una sección,
@@ -1832,13 +1860,7 @@ export default function GradesPage() {
         .replace(/\bsección\b/gi, '')
         .replace(/\s+/g, ' ')
         .trim();
-      const courseNameSelected = (() => {
-        if (!selCourseId) return '';
-        const c = courses.find((cc: any) => String(cc.id) === String(selCourseId));
-        return c?.name ? norm(c.name) : '';
-      })();
-      const matchesCourseId = selCourseId && task.courseId && String(task.courseId) === String(selCourseId);
-      const matchesCourseName = !task.courseId && courseNameSelected && norm(task.course).includes(courseNameSelected);
+  const matchesCourseId = selCourseId && task.courseId && String(task.courseId) === String(selCourseId);
       const letterFromTitle = (() => {
         const t = String((task as any).title || '');
         const m1 = t.match(/\s-\s([A-ZÑ])$/);
@@ -1846,7 +1868,8 @@ export default function GradesPage() {
         return (m1?.[1] || m2?.[1]) as string | undefined;
       })();
       const strongByTitle = selectedLetter && letterFromTitle && selectedLetter === letterFromTitle;
-      if (matchesCourseId || matchesCourseName || strongByTitle) {
+  // Solo permitir si hay coincidencia fuerte: mismo courseId o letra explícita que coincide con la sección seleccionada
+  if (matchesCourseId || strongByTitle) {
         secId = String(activeSectionFilter);
       }
     } catch {}
@@ -2202,13 +2225,15 @@ export default function GradesPage() {
             } else {
               const nameSet = new Set<string>();
               if (user?.role === 'teacher') {
-                // Solo asignaturas del profesor logueado para secciones visibles
+                // Profesor: incluir todas las asignaturas disponibles del curso (secciones visibles)
                 teacherAssignments.forEach(a => {
-                  const isMine = String(a.teacherId) === String((user as any)?.id) || String(a.teacherUsername) === String(user?.username);
-                  if (!isMine || !a.sectionId || !visibleSectionIds.has(String(a.sectionId))) return;
+                  if (!a || !a.sectionId || !visibleSectionIds.has(String(a.sectionId))) return;
                   const names: string[] = Array.isArray(a.subjects) ? a.subjects : (a.subjectName ? [a.subjectName] : []);
                   names.forEach(n => { if (n) nameSet.add(String(n)); });
                 });
+                if (nameSet.size === 0) {
+                  subjects.forEach(su => { if (su?.name) nameSet.add(String(su.name)); });
+                }
               } else if (user?.role === 'student') {
                 // Estudiante: todas las asignaturas asignadas en su sección (cualquier profesor)
                 teacherAssignments.forEach(a => {
@@ -2335,9 +2360,19 @@ export default function GradesPage() {
                                   {Array.from({ length: 10 }).map((_, i) => {
                                     const role = String(user?.role || '').toLowerCase();
                                     const sectionSelected = Boolean(((comboSectionId && comboSectionId !== 'all') || cascadeSectionId));
+                                    const courseSelected = Boolean(cascadeCourseId);
+                                    const bothSelected = Boolean(
+                                      // Vía cascada: requiere curso y sección seleccionados
+                                      (cascadeCourseId && cascadeSectionId) ||
+                                      // Vía combo: con seleccionar la sección es suficiente (curso implícito)
+                                      (comboSectionId && comboSectionId !== 'all')
+                                    );
                                     const hasSectionContext = Boolean(section?.id);
-                                    // Admin: requiere sección seleccionada explícitamente; Profesor/Estudiante: basta con contexto de sección en la fila
-                                    const showBubbles = role === 'admin' ? (sectionSelected && hasSectionContext) : hasSectionContext;
+                                    // Admin y Profesor: ocultar burbujas hasta que haya selección de curso-sección.
+                                    // Estudiante: puede ver burbujas si la fila tiene contexto de sección.
+                                    const showBubbles = (role === 'admin' || role === 'teacher')
+                                      ? (bothSelected && hasSectionContext)
+                                      : hasSectionContext;
                                     const pendingTask = showBubbles ? getPendingTaskForColumn(i, subjName || '', section?.id) : null;
                                     const bubble = pendingTask?.taskType === 'evaluacion'
                                       ? { bg: 'bg-purple-600', text: 'text-white', title: 'Evaluación', icon: '📊' }
