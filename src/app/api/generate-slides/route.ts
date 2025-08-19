@@ -28,8 +28,9 @@ export async function POST(request: Request) {
 
     console.log('🎯 Generating slides:', { topic, subject, slideCount, language });
 
-    // Verificar si la API key está configurada
-    if (!process.env.GOOGLE_API_KEY || process.env.GOOGLE_API_KEY === 'your_google_api_key_here') {
+  // Verificar si existe alguna API key válida para Gemini
+  const geminiKey = process.env.GOOGLE_AI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
+  if (!geminiKey || geminiKey === 'your_google_api_key_here') {
       console.log('⚠️ Using mock slides generation - API key not available');
       // Helper simple para construir una query de imagen en inglés (aprox.)
       const buildQuery = (t: string, s: string, i: number) => {
@@ -55,8 +56,11 @@ export async function POST(request: Request) {
         imageSearchQuery: buildQuery(topic, subject, i + 1)
       }));
 
+      // Resolver imágenes por diapositiva (sin requerir API keys, usando fallback robusto)
+      const slidesWithImages = await attachImagesToSlides(mockSlides, topic, subject);
+
       return NextResponse.json({ 
-        slides: mockSlides,
+        slides: slidesWithImages,
         generated: true,
         source: 'mock'
       });
@@ -87,22 +91,70 @@ Each slide should have:
 Do not include a main title slide or conclusion/thanks slide. Only the ${slideCount} educational content slides.
 The content should be informative, well-organized and suitable for students.`;
 
-    const result = await ai.generate({
-      model: 'googleai/gemini-2.0-flash',
-      prompt,
-      config: {
-        temperature: 0.7,
-        maxOutputTokens: 2048,
-      },
-      output: {
-        schema: SlidesResponseSchema,
+    // Helper: espera
+    const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
+    // Llamada a IA con timeout
+    const callAI = async () => {
+      const timeoutMs = 15000;
+      return await Promise.race([
+        ai.generate({
+          model: 'googleai/gemini-2.0-flash',
+          prompt,
+          config: { temperature: 0.7, maxOutputTokens: 2048 },
+          output: { schema: SlidesResponseSchema },
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('ai-timeout')), timeoutMs))
+      ]);
+    };
+
+    // Reintentos ligeros para 503/429/timeout
+    let result: any;
+    let aiFailed = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        result = await callAI();
+        aiFailed = false;
+        break;
+      } catch (err: any) {
+        const msg = String(err?.message || err || '');
+        const retryable = /503|429|overloaded|timeout|ai-timeout|ECONNRESET|ENOTFOUND/i.test(msg);
+        console.log(`⚠️ AI call failed (attempt ${attempt + 1}/3):`, msg);
+        if (attempt < 2 && retryable) { await sleep(600 * Math.pow(2, attempt)); continue; }
+        aiFailed = true;
+        break;
       }
-    });
+    }
+
+    if (aiFailed) {
+      console.log('⚠️ Falling back to mock slides due to AI unavailability.');
+      const buildQuery = (t: string, s: string, i: number) => {
+        const base = `${t} ${s}`.trim();
+        return `${base} educational slide illustration, high quality, ${i}`.replace(/\s+/g, ' ');
+      };
+      const mockSlides = Array.from({ length: slideCount }, (_, i) => ({
+        title: language === 'es' ? `${topic} - Aspecto ${i + 1}` : `${topic} - Aspect ${i + 1}`,
+        content: language === 'es' ? [
+          `Punto clave ${i + 1} sobre ${topic}`,
+          `Ejemplo práctico relacionado con ${subject}`,
+          `Concepto importante número ${i + 1}`,
+          `Aplicación en el contexto de ${subject}`
+        ] : [
+          `Key point ${i + 1} about ${topic}`,
+          `Practical example related to ${subject}`,
+          `Important concept number ${i + 1}`,
+          `Application in the context of ${subject}`
+        ],
+        imageSearchQuery: buildQuery(topic, subject, i + 1)
+      }));
+
+      const slidesWithImages = await attachImagesToSlides(mockSlides, topic, subject);
+      return NextResponse.json({ slides: slidesWithImages, generated: true, source: 'mock-fallback' });
+    }
 
     console.log('🔍 Raw result from AI:', result);
 
     // Intentar acceder a los datos de diferentes maneras
-    let slides;
+  let slides;
     try {
       slides = result.output;
     } catch (error) {
@@ -131,8 +183,11 @@ The content should be informative, well-organized and suitable for students.`;
 
     console.log('✅ Slides generated successfully:', slides.slides.length);
 
+    // Adjuntar imágenes por slide (usa proveedores si hay API keys o fallback si no)
+    const slidesWithImages = await attachImagesToSlides(slides.slides, topic, subject);
+
     return NextResponse.json({
-      slides: slides.slides,
+      slides: slidesWithImages,
       generated: true,
       source: 'ai'
     });
@@ -148,4 +203,101 @@ The content should be informative, well-organized and suitable for students.`;
       { status: 500 }
     );
   }
+}
+
+// ===================== Helpers de imágenes =====================
+
+type BasicSlide = { title: string; content: string[]; imageSearchQuery?: string; imageUrl?: string };
+
+// Normaliza cadena a ASCII básico
+const normalizeAscii = (s?: string) => (s || '')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]+/g, '')
+  .replace(/[^a-z0-9\s]/gi, ' ')
+  .toLowerCase()
+  .trim();
+
+// Construye palabras clave enriquecidas en inglés (mezcla tema, asignatura y contenido)
+function buildImageKeywords(topic?: string, subject?: string, slide?: BasicSlide, idx?: number) {
+  const base = `${normalizeAscii(topic)} ${normalizeAscii(subject)} ${normalizeAscii(slide?.title)} ${normalizeAscii((slide?.content || []).join(' '))}`.trim();
+  const tokens = base.split(/\s+/).filter(Boolean);
+  const extras = ['education', 'learning', 'classroom', 'illustration'];
+  const picked = Array.from(new Set([...tokens.slice(0, 10), ...extras]));
+  return encodeURIComponent(picked.join(', ')) + (typeof idx === 'number' ? `&sig=${idx + 1}` : '');
+}
+
+async function tryProviders(query: string, index: number) {
+  // Provider 1: Pexels
+  const pexelsKey = process.env.PEXELS_API_KEY;
+  if (pexelsKey) {
+    try {
+      const res = await fetch(`https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=1&page=${(index % 50) + 1}`, {
+        headers: { Authorization: pexelsKey }
+      });
+      if (res.ok) {
+        const data: any = await res.json();
+        const url: string | undefined = data?.photos?.[0]?.src?.large || data?.photos?.[0]?.src?.landscape || data?.photos?.[0]?.src?.medium;
+        if (url) return url;
+      }
+    } catch (e) {
+      console.log('Pexels provider failed:', e);
+    }
+  }
+
+  // Provider 2: Unsplash API
+  const unsplashKey = process.env.UNSPLASH_ACCESS_KEY;
+  if (unsplashKey) {
+    try {
+      const res = await fetch(`https://api.unsplash.com/search/photos?query=${encodeURIComponent(query)}&per_page=1&page=${(index % 30) + 1}&orientation=landscape&client_id=${unsplashKey}`);
+      if (res.ok) {
+        const data: any = await res.json();
+        const url: string | undefined = data?.results?.[0]?.urls?.regular || data?.results?.[0]?.urls?.full || data?.results?.[0]?.urls?.small;
+        if (url) return url;
+      }
+    } catch (e) {
+      console.log('Unsplash API provider failed:', e);
+    }
+  }
+
+  // Provider 3: Google Custom Search (requiere GOOGLE_CSE_ID + GOOGLE_API_KEY)
+  const cseId = process.env.GOOGLE_CSE_ID;
+  const gKey = process.env.GOOGLE_API_KEY;
+  if (cseId && gKey && gKey !== 'your_google_api_key_here') {
+    try {
+      const res = await fetch(`https://www.googleapis.com/customsearch/v1?q=${encodeURIComponent(query)}&cx=${cseId}&searchType=image&num=1&safe=active&imgType=photo&imgSize=large&key=${gKey}`);
+      if (res.ok) {
+        const data: any = await res.json();
+        const url: string | undefined = data?.items?.[0]?.link;
+        if (url) return url;
+      }
+    } catch (e) {
+      console.log('Google CSE provider failed:', e);
+    }
+  }
+
+  // Fallback sin API: Unsplash Featured con firma única
+  const url = `https://source.unsplash.com/featured/1280x720/?${encodeURIComponent(query)}&sig=${index + 1}`;
+  return url;
+}
+
+async function attachImagesToSlides(slides: BasicSlide[], topic: string, subject: string): Promise<BasicSlide[]> {
+  const timeout = (ms: number) => new Promise((_res, rej) => setTimeout(() => rej(new Error('timeout')), ms));
+
+  const promises = slides.map((s, i) => (async () => {
+    const q = s.imageSearchQuery || decodeURIComponent(buildImageKeywords(topic, subject, s, i).replace(/&sig=.*$/, ''));
+    try {
+      const url = await Promise.race([
+        tryProviders(q, i),
+        timeout(4000),
+      ]) as string;
+      return { ...s, imageUrl: url } as BasicSlide;
+    } catch {
+      // Fallback final por si hubo timeout o error en proveedores
+      const url = `https://source.unsplash.com/featured/1280x720/?${buildImageKeywords(topic, subject, s, i)}`;
+      return { ...s, imageUrl: url } as BasicSlide;
+    }
+  })());
+
+  const withImages = await Promise.all(promises);
+  return withImages;
 }
