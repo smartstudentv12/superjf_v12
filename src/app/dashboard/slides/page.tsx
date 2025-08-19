@@ -184,7 +184,7 @@ const resolveSecondaryUrlByIndex = (
   const uniqueContent = `${topic}-${subjectName}-fallback-${slideContent ? slideContent.join(' ') : ''}`;
   const sig = `${index}-${simpleHash(uniqueContent)}`;
   // Añadimos términos extra codificados para evitar comas crudas en CSS
-  const raw = `https://source.unsplash.com/featured/1280x720/?${q}%2Ceducation%2Clearning&sig=${sig}`;
+  const raw = `https://source.unsplash.com/featured/1280x720/?${q}%2Ceducation%2Clearning%2Cdiagram%2Cillustration%2Cinfographic&sig=${sig}`;
   return `/api/image-proxy?u=${encodeURIComponent(raw)}`;
 };
 
@@ -311,6 +311,7 @@ export default function SlidesPage() {
   const [subjects, setSubjects] = useState<any[]>([]);
   const [draft, setDraft] = useState<any>({ slideCount: 10, designTheme: 'professional', designStyle: 'accents' });
   const [designOnly, setDesignOnly] = useState<boolean>(true);
+  const [autoImages, setAutoImages] = useState<boolean>(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [assignedCourses, setAssignedCourses] = useState<any[]>([]);
   const [assignedSubjectsByCourse, setAssignedSubjectsByCourse] = useState<Record<string, Array<{ id: string; name: string }>>>({});
@@ -321,6 +322,8 @@ export default function SlidesPage() {
   const [editProgress, setEditProgress] = useState<number>(0);
   const [generationProgress, setGenerationProgress] = useState(0);
   const [previewSlides, setPreviewSlides] = useState<SlideData[]>([]);
+  // Pool de imágenes prebuscadas (hasta 30) por tema, para usar como fondos
+  const [previewBgPool, setPreviewBgPool] = useState<string[]>([]);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
   const [showPreview, setShowPreview] = useState(false);
   const [previewMeta, setPreviewMeta] = useState<{ topic?: string; subjectName?: string }>({});
@@ -499,6 +502,21 @@ export default function SlidesPage() {
 
       const now = Date.now();
       const subjName = resolveSubjectName(draft.subjectId);
+      // Enriquecer slides con consultas/URLs de imagen cuando esté activado
+      const mappedSlides: SlideData[] = (result.slides || []).map((s: SlideData, idx: number) => {
+        const enriched: SlideData = {
+          ...s,
+          imageSearchQuery: s?.imageSearchQuery || `${draft.topic || ''} ${resolveSubjectName(draft.subjectId) || ''} ${s?.title || ''}`.trim() || undefined,
+        };
+        if (autoImages) {
+          try {
+            // Respetar imageUrl ya resuelta por el backend (Photom/otros); si no existe, generar fallback local
+            enriched.imageUrl = s?.imageUrl || resolveIllustrationUrlByIndex(idx + 1, draft.topic, subjName, s?.title, s?.content);
+          } catch {}
+        }
+        return enriched;
+      });
+
   const item: SlideItem = {
         id: `slide_${now}`,
         title: draft.topic || translate('slidesUntitled') || 'Presentación',
@@ -511,27 +529,40 @@ export default function SlidesPage() {
         ownerId: user.id,
         ownerUsername: user.username,
         shared: false,
-        slides: (result.slides || []).map((s: SlideData, idx: number) => ({
-          ...s,
-          imageSearchQuery: s?.imageSearchQuery || `${draft.topic || ''} ${resolveSubjectName(draft.subjectId) || ''} ${s?.title || ''}`.trim() || undefined,
-          // No persistimos imageUrl pesado; se resolverá en preview/export según índice
-        })),
-  designTheme: draft.designTheme || 'professional',
-  designStyle: draft.designStyle || 'accents',
-  useDesignOnly: designOnly
+        slides: mappedSlides,
+        designTheme: draft.designTheme || 'professional',
+        designStyle: draft.designStyle || 'accents',
+        // Si se agregan imágenes automáticamente, desactivar diseño-only para que se incluyan en PPTX
+        useDesignOnly: autoImages ? false : designOnly
       };
       
       save([item, ...items]);
       setDraft({ slideCount: 10, designTheme: 'professional' });
       
+      // Si autoImages está activo y hay tema/asignatura, intentar prebuscar hasta 30 imágenes de fondo
+      try {
+        if (autoImages && draft.topic && subjName) {
+          const res = await fetch(`/api/search-images?topic=${encodeURIComponent(draft.topic)}&subject=${encodeURIComponent(subjName)}&n=30&ai=gemini`, { cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            const list = Array.isArray(data?.urls) ? data.urls.filter((u:string)=> typeof u === 'string' && u) : [];
+            setPreviewBgPool(list);
+          } else {
+            setPreviewBgPool([]);
+          }
+        } else {
+          setPreviewBgPool([]);
+        }
+      } catch { setPreviewBgPool([]); }
+
       // Mostrar preview
-    setPreviewSlides(result.slides || []);
+      setPreviewSlides(mappedSlides || []);
       setCurrentSlideIndex(0);
       setShowPreview(true);
   setPreviewMeta({ topic: draft.topic, subjectName: subjName });
   setPreviewTheme(String(draft.designTheme || 'professional'));
   setPreviewStyle(String(draft.designStyle || 'accents'));
-  setPreviewDesignOnly(true);
+      setPreviewDesignOnly(!autoImages);
       
     } catch (error) {
       console.error('Error generating slides:', error);
@@ -584,15 +615,30 @@ export default function SlidesPage() {
         const pptx = new PptxGen();
         pptx.company = 'Smart Student';
         pptx.author = user?.displayName || user?.username || 'Teacher';
+        // Prebuscar pool de imágenes para este item (hasta 30 + portada)
+        let downloadBgPool: string[] = [];
+        try {
+          const nSlides = (it.slides?.length || Number(it.slideCount || 10));
+          const res = await fetch(`/api/search-images?topic=${encodeURIComponent(it.topic || it.title)}&subject=${encodeURIComponent(it.subjectName || '')}&n=${Math.min(31, Math.max(1, nSlides + 1))}&ai=gemini` as string, { cache: 'no-store' } as RequestInit);
+          if (res.ok) {
+            const data = await res.json();
+            downloadBgPool = Array.isArray(data?.urls) ? data.urls.filter((u:string)=> typeof u === 'string' && u) : [];
+          }
+        } catch {}
         
-        // Utilidad: descargar imagen y convertir a DataURL (para navegador)
+  // Utilidad: descargar imagen y convertir a DataURL (para navegador)
         const cache = new Map<string, string>();
     const toDataUrl = async (url: string): Promise<string | null> => {
           try {
             if (cache.has(url)) return cache.get(url)!;
-      // Forzar uso del proxy también aquí cuando la URL no sea local
-      const proxied = url.startsWith('/api/image-proxy') || url.startsWith('data:') ? url : `/api/image-proxy?u=${encodeURIComponent(url)}`;
-      const res = await fetch(proxied);
+      // 1) Intentar URL directa primero (evita bloqueos del proxy y preserva calidad)
+      const direct = toDirectUrl(url) || url;
+      let res = await fetch(direct, { cache: 'no-store' } as RequestInit);
+      // 2) Si falla o no es OK, intentar vía proxy interno
+      if (!res || !res.ok) {
+        const proxied = url.startsWith('/api/image-proxy') || url.startsWith('data:') ? url : `/api/image-proxy?u=${encodeURIComponent(direct)}`;
+        res = await fetch(proxied, { cache: 'no-store' } as RequestInit);
+      }
             if (!res.ok) return null;
             const blob = await res.blob();
             // Primero convertir a dataURL base
@@ -632,14 +678,14 @@ export default function SlidesPage() {
           }
         };
         // Helper que intenta múltiples URLs manteniendo unicidad por índice; prioriza URL ya resuelta por IA
-    const getImageDataUrl = async (index: number, topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[], preResolvedUrl?: string | null) => {
+  const getImageDataUrl = async (index: number, topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[], preResolvedUrl?: string | null) => {
           // 0) Si la IA ya resolvió una imagen específica, usarla primero
           if (preResolvedUrl) {
       const data = await toDataUrl(preResolvedUrl);
             if (data) return data;
           }
           // 1) Búsqueda específica por índice usando contenido de la slide
-          const primary = resolveIllustrationUrlByIndex(index, topic, subjectName, slideTitle, slideContent);
+      const primary = (Array.isArray(downloadBgPool) && downloadBgPool[index]) ? downloadBgPool[index] : resolveIllustrationUrlByIndex(index, topic, subjectName, slideTitle, slideContent);
           let dataUrl = await toDataUrl(primary);
           if (dataUrl) return dataUrl;
           // 2) Búsqueda secundaria genérica pero única usando contenido
@@ -649,6 +695,69 @@ export default function SlidesPage() {
           // 3) Último recurso: imagen estática aproximada (no garantiza variedad)
           const staticUrl = resolveIllustrationStaticUrl(topic, subjectName, slideTitle);
           return await toDataUrl(staticUrl);
+        };
+
+        // Asegurar unicidad de fondo por diapositiva en el PPTX (evita repetir la misma imagen)
+  const usedCanonUrls = new Set<string>();
+        const getUniqueBg = async (index: number, topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[], preResolvedUrl?: string | null) => {
+          const tryOne = async (u?: string | null) => {
+            if (!u) return { data: null as string | null, canon: '' };
+            const canon = toDirectUrl(u) || u;
+            if (usedCanonUrls.has(canon)) return { data: null as string | null, canon };
+            const data = await toDataUrl(u);
+            if (data) return { data, canon };
+            return { data: null as string | null, canon };
+          };
+
+          // 0) Preferida por IA/backend
+          let out = await tryOne(preResolvedUrl || undefined);
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+
+          // 1) Primaria específica por índice
+          out = await tryOne((Array.isArray(downloadBgPool) && downloadBgPool[index]) ? downloadBgPool[index] : resolveIllustrationUrlByIndex(index, topic, subjectName, slideTitle, slideContent));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+
+          // 1b) Variación de firma para forzar imagen distinta
+          out = await tryOne(resolveIllustrationUrlByIndex(index + 1000, topic, subjectName, slideTitle, slideContent));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+
+          // 2) Secundaria
+          out = await tryOne(resolveSecondaryUrlByIndex(index, topic, subjectName, slideContent));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+
+          // 2b) Variación secundaria
+          out = await tryOne(resolveSecondaryUrlByIndex(index + 1000, topic, subjectName, slideContent));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+
+          // 3) Estática
+          out = await tryOne(resolveIllustrationStaticUrl(topic, subjectName, slideTitle));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+
+          return null;
+        };
+
+        // Genera una miniatura distinta al fondo y distinta de otras ya usadas
+        const getThumbImage = async (index: number, topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[]) => {
+          const tryOne = async (u?: string | null) => {
+            if (!u) return { data: null as string | null, canon: '' };
+            const canon = toDirectUrl(u) || u;
+            if (usedCanonUrls.has(canon)) return { data: null as string | null, canon };
+            const data = await toDataUrl(u);
+            if (data) return { data, canon };
+            return { data: null as string | null, canon };
+          };
+          // Preferir una fuente diferente a la del fondo usando la variante "secondary" con offset
+          let out = await tryOne(resolveSecondaryUrlByIndex(index + 1001, topic, subjectName, slideContent));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+          // Variaciones alternativas para asegurar diversidad
+          out = await tryOne(resolveIllustrationUrlByIndex(index + 2002, topic, subjectName, slideTitle, slideContent));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+          out = await tryOne(resolveSecondaryUrlByIndex(index + 3003, topic, subjectName, slideContent));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+          // Último recurso
+          out = await tryOne(resolveIllustrationStaticUrl(topic, subjectName, slideTitle));
+          if (out.data) { usedCanonUrls.add(out.canon); return out.data; }
+          return null;
         };
         
   const title = it.topic || it.title;
@@ -666,7 +775,7 @@ export default function SlidesPage() {
         } else {
           let bgTitle: string | null = null;
           try {
-            bgTitle = await getImageDataUrl(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
+            bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
             if (bgTitle) {
               const asData = toPptxData(bgTitle);
               slide0.background = asData ? ({ data: asData } as any) : ({ fill: bgColor } as any);
@@ -674,6 +783,12 @@ export default function SlidesPage() {
               slide0.background = { fill: bgColor } as any;
             }
           } catch { slide0.background = { fill: bgColor } as any; }
+          // Overlay semitransparente como en la vista previa (mejora legibilidad)
+          slide0.addShape(pptx.shapes.RECTANGLE, {
+            x: 0, y: 0, w: 10, h: 5.625,
+            fill: { color: 'FFFFFF', transparency: 30 },
+            line: { color: 'FFFFFF' }
+          } as any);
         }
         if (styleKind === 'grid') {
           slide0.addShape(pptx.shapes.LINE, { x: 0.5, y: 0.5, w: 9.0, h: 0, line: { color: theme.primary, width: 0.25 } } as any);
@@ -690,10 +805,11 @@ export default function SlidesPage() {
           slide0.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: -0.3, y: 5.2, w: 3.0, h: 1.0, fill: { color: '0F172A', transparency: 85 } } as any);
         }
 
-        // Título principal con animación (dejamos espacio a la derecha para imagen)
+  // Título principal con animación y sombra (dejamos espacio a la derecha para imagen)
         slide0.addText(title, { 
           x: 0.6, y: 1.0, w: 8.0, h: 1,
           fontSize: 36, bold: true, color: titleColor,
+          shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
           animation: { type: 'fadeIn', duration: 1.2, delay: 0.3 } as any
         } as any);
 
@@ -701,18 +817,39 @@ export default function SlidesPage() {
         slide0.addText(`${translate('slidesLabelSubject')}: ${it.subjectName || ''}`, { 
           x: 0.6, y: 2.0, w: 8.0, h: 0.5,
           fontSize: 20, color: contentColor,
+          shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.45 } as any,
           animation: { type: 'slideUp', duration: 0.8, delay: 0.6 } as any
         } as any);
         slide0.addText(`${translate('slidesLabelCourse') || 'Curso'}: ${resolveCourseLabel(it.courseId)}`, { 
           x: 0.6, y: 2.6, w: 8.0, h: 0.5,
           fontSize: 18, color: contentColor,
+          shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.4 } as any,
           animation: { type: 'slideUp', duration: 0.8, delay: 0.9 } as any
         } as any);
         slide0.addText(`${translate('slidesCreatedAt')}: ${formatDateTime(it.createdAt)}`, { 
           x: 0.6, y: 3.2, w: 8.0, h: 0.5,
           fontSize: 14, color: contentColor,
+          shadow: { type: 'outer', color: '000000', blur: 1, offset: 0.5, angle: 45, opacity: 0.35 } as any,
           animation: { type: 'slideUp', duration: 0.8, delay: 1.2 } as any
         } as any);
+
+        // Miniatura distinta en la portada (solo si no es diseño-only)
+        if (!useDesign) {
+          try {
+                    const thumb = await getThumbImage(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
+            if (thumb) {
+              const data = toPptxData(thumb);
+              if (data) {
+                slide0.addImage({
+                  data: data as any,
+                  x: 6.8, y: 3.9, w: 3.0, h: 1.9,
+                  line: { color: 'FFFFFF', width: 1 } as any,
+                  shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.5 } as any,
+                } as any);
+              }
+            }
+          } catch {}
+        }
 
   // Sin imagen superpuesta en modo diseño
 
@@ -728,7 +865,9 @@ export default function SlidesPage() {
             } else {
               let bgDataUrl: string | null = null;
               try {
-                bgDataUrl = await getImageDataUrl(idx + 1, it.topic, it.subjectName, slide.title, slide.content, (slide as any).imageUrl || undefined);
+                // Intentar usar la pool prebuscada si coincide el índice
+                const poolUrl = Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : undefined;
+                bgDataUrl = await getUniqueBg(idx + 1, it.topic, it.subjectName, slide.title, slide.content, ((slide as any).imageUrl || poolUrl) as any);
                 if (bgDataUrl) {
                   const asData = toPptxData(bgDataUrl);
                   s.background = asData ? ({ data: asData } as any) : ({ fill: bgColor } as any);
@@ -736,6 +875,12 @@ export default function SlidesPage() {
                   s.background = { fill: bgColor } as any;
                 }
               } catch { s.background = { fill: bgColor } as any; }
+              // Overlay semitransparente como en la vista previa
+              s.addShape(pptx.shapes.RECTANGLE, {
+                x: 0, y: 0, w: 10, h: 5.625,
+                fill: { color: 'FFFFFF', transparency: 30 },
+                line: { color: 'FFFFFF' }
+              } as any);
             }
             if (styleKind === 'grid') {
               for (let i = 0; i <= 5; i++) s.addShape(pptx.shapes.LINE, { x: 0.5, y: 0.5 + i * 0.8, w: 9.0, h: 0, line: { color: theme.primary, width: 0.1, transparency: 80 } } as any);
@@ -750,22 +895,45 @@ export default function SlidesPage() {
               s.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: -0.3, y: 5.2, w: 2.5, h: 0.8, fill: { color: '0F172A', transparency: 85 } } as any);
             }
 
-            // Título con animación de entrada (dejamos espacio a la derecha)
+            // Título con animación de entrada y sombra (dejamos espacio a la derecha)
             s.addText(slide.title, { 
               x: 0.6, y: 0.6, w: 8.0, h: 1,
               fontSize: 32, bold: true, color: titleColor,
+              shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
               animation: { type: 'fadeIn', duration: 1, delay: 0.2 } as any
             } as any);
 
-            // Viñetas como elementos separados con animaciones escalonadas
+            // Viñetas reales con indentación y sombra, animadas de forma escalonada
             slide.content.forEach((point, pointIdx) => {
-              s.addText(`• ${point}`, {
+              s.addText(point, {
                 x: 0.6, y: 1.9 + (pointIdx * 0.7), w: 8.0, h: 0.6,
                 fontSize: 18,
                 color: contentColor,
+                bullet: true as any,
+                indentLevel: 1 as any,
+                paraSpaceBefore: 6 as any,
+                shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.45 } as any,
                 animation: { type: 'slideUp', duration: 0.5, delay: 0.5 + (pointIdx * 0.25) } as any
               } as any);
             });
+
+            // Miniatura distinta al fondo en cada slide (no en modo diseño-only)
+            if (!useDesign) {
+              try {
+                const thumb = await getThumbImage(idx + 1, it.topic, it.subjectName, slide.title, slide.content);
+                if (thumb) {
+                  const data = toPptxData(thumb);
+                  if (data) {
+                    s.addImage({
+                      data: data as any,
+                      x: 6.8, y: 3.9, w: 3.0, h: 1.9,
+                      line: { color: 'FFFFFF', width: 1 } as any,
+                      shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.5 } as any,
+                    } as any);
+                  }
+                }
+              } catch {}
+            }
 
             // Sin imagen superpuesta en modo diseño
           }
@@ -790,10 +958,11 @@ export default function SlidesPage() {
               s.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: -0.3, y: 5.2, w: 2.5, h: 0.8, fill: { color: '0F172A', transparency: 85 } } as any);
             }
 
-            // Título con animación (dejamos espacio a la derecha)
+            // Título con animación y sombra (dejamos espacio a la derecha)
             s.addText(`${title} — ${translate('slidesBulletKeyPoint')} ${i + 1}`, { 
               x: 0.6, y: 0.6, w: 8.0, h: 1,
               fontSize: 32, bold: true, color: titleColor,
+              shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
               animation: { type: 'fadeIn', duration: 1, delay: 0.2 } as any
             } as any);
 
@@ -805,10 +974,14 @@ export default function SlidesPage() {
             ];
 
             fallbackPoints.forEach((point, pointIdx) => {
-              s.addText(`• ${point}`, {
+              s.addText(point, {
                 x: 0.6, y: 1.9 + (pointIdx * 0.7), w: 8.0, h: 0.6,
                 fontSize: 18,
                 color: contentColor,
+                bullet: true as any,
+                indentLevel: 1 as any,
+                paraSpaceBefore: 6 as any,
+                shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.45 } as any,
                 animation: { type: 'slideUp', duration: 0.5, delay: 0.5 + (pointIdx * 0.25) } as any
               } as any);
             });
@@ -854,7 +1027,7 @@ export default function SlidesPage() {
               });
             } catch { return null; }
           };
-          const primary = resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, title);
+          const primary = Array.isArray(previewBgPool) && previewBgPool[0] ? previewBgPool[0] : resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, title);
           let dataUrl = await toDataUrl(primary);
           if (!dataUrl) {
             const secondary = resolveSecondaryUrlByIndex(0, it.topic, it.subjectName);
@@ -890,7 +1063,7 @@ export default function SlidesPage() {
                 })();
               }
               if (!dataUrl) {
-                const primary = resolveIllustrationUrlByIndex(index + 1, it.topic, it.subjectName, slide.title, slide.content);
+                const primary = Array.isArray(previewBgPool) && previewBgPool[index + 1] ? previewBgPool[index + 1] : resolveIllustrationUrlByIndex(index + 1, it.topic, it.subjectName, slide.title, slide.content);
                 dataUrl = await (async () => {
                   try { const res = await fetch(primary); if (!res.ok) return null; const blob = await res.blob(); return await new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onloadend = () => resolve(String(r.result || '')); r.onerror = reject; r.readAsDataURL(blob); }); } catch { return null; }
                 })();
@@ -931,7 +1104,7 @@ export default function SlidesPage() {
             
             // Imagen temática única por índice
             try {
-              const primary = resolveIllustrationUrlByIndex(i + 1, it.topic, it.subjectName, `${title} ${i+1}`, [`${translate('slidesBulletKeyPoint')} #${i + 1}`, `${translate('slidesBulletExample')} ${i + 1}`, `${translate('slidesBulletSummary')}`]);
+              const primary = Array.isArray(previewBgPool) && previewBgPool[i + 1] ? previewBgPool[i + 1] : resolveIllustrationUrlByIndex(i + 1, it.topic, it.subjectName, `${title} ${i+1}`, [`${translate('slidesBulletKeyPoint')} #${i + 1}`, `${translate('slidesBulletExample')} ${i + 1}`, `${translate('slidesBulletSummary')}`]);
               let dataUrl = await (async () => {
                 try { const res = await fetch(primary); if (!res.ok) return null; const blob = await res.blob(); return await new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onloadend = () => resolve(String(r.result || '')); r.onerror = reject; r.readAsDataURL(blob); }); } catch { return null; }
               })();
@@ -1454,7 +1627,7 @@ export default function SlidesPage() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 dark:from-slate-900 dark:via-slate-800 dark:to-slate-900">
       {/* Hero Header */}
-      <div className="relative overflow-hidden bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 text-white">
+  <div className="relative overflow-hidden bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 text-white max-w-7xl mx-auto rounded-3xl">
         <div className="absolute inset-0 bg-black/20"></div>
         <div className="relative px-6 py-12">
           <div className="flex items-center justify-center mb-4">
@@ -1492,8 +1665,8 @@ export default function SlidesPage() {
 
       <div className="px-6 py-8 space-y-8 max-w-7xl mx-auto">
         
-        {/* Tarjeta de creación nueva */}
-        <Card className="overflow-hidden border-0 shadow-xl bg-gradient-to-r from-white to-blue-50 dark:from-slate-800 dark:to-slate-700">
+  {/* Tarjeta de creación nueva */}
+  <Card className="mt-6 overflow-hidden border-0 shadow-xl bg-gradient-to-r from-white to-blue-50 dark:from-slate-800 dark:to-slate-700">
           <div className="p-6">
             <div className="flex items-center justify-between mb-6">
               <div className="flex items-center gap-3">
@@ -1628,16 +1801,23 @@ export default function SlidesPage() {
                   { id: 'accents', es: 'Acentos', en: 'Accents' },
                   { id: 'grid', es: 'Grid', en: 'Grid' },
                   { id: 'bubbles', es: 'Burbujas', en: 'Bubbles' }
-                ].map(opt => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setDraft((d:any)=> ({ ...d, designStyle: opt.id }))}
-                    className={`px-3 py-1 rounded-full border text-sm ${draft.designStyle === opt.id ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-300 hover:border-gray-400'} dark:bg-zinc-900 dark:text-zinc-100 dark:border-zinc-700`}
-                  >
-                    {language === 'en' ? opt.en : opt.es}
-                  </button>
-                ))}
+                ].map(opt => {
+                  const active = draft.designStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDraft((d:any)=> ({ ...d, designStyle: opt.id }))}
+                      className={`px-4 py-2 rounded-xl border-2 text-sm font-medium transition-all transform hover:scale-105 ${
+                        active
+                          ? 'bg-gradient-to-r from-purple-100 to-indigo-100 text-purple-800 border-purple-300 shadow-lg'
+                          : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-200 hover:border-gray-300'
+                      }`}
+                    >
+                      {language === 'en' ? opt.en : opt.es}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <div className="mt-3 flex items-center gap-3">
@@ -1650,6 +1830,19 @@ export default function SlidesPage() {
               />
               <label htmlFor="use-design-only" className="text-sm text-gray-700 dark:text-zinc-200">
                 {tr('slidesUseDesignOnly', 'Usar solo diseño (sin imágenes)', 'Design only (no images)')}
+              </label>
+            </div>
+            {/* Auto imágenes */}
+            <div className="mt-2 flex items-center gap-3">
+              <input
+                id="auto-images"
+                type="checkbox"
+                className="h-4 w-4 rounded border-gray-300 text-lime-600 focus:ring-lime-500"
+                checked={autoImages}
+                onChange={(e)=> setAutoImages(e.target.checked)}
+              />
+              <label htmlFor="auto-images" className="text-sm text-gray-700 dark:text-zinc-200">
+                Agregar imágenes automáticamente por diapositiva
               </label>
             </div>
           </div>
@@ -1881,16 +2074,23 @@ export default function SlidesPage() {
                     { id: 'accents', es: 'Acentos', en: 'Accents' },
                     { id: 'grid', es: 'Grid', en: 'Grid' },
                     { id: 'bubbles', es: 'Burbujas', en: 'Bubbles' }
-                  ].map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-            onClick={() => setEditDraft((d:any)=> ({ ...d, designStyle: opt.id }))}
-            className={`px-3 py-1 rounded-full border text-xs ${editDraft?.designStyle === opt.id ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-300 hover:border-gray-400'} dark:bg-zinc-900 dark:text-zinc-100 dark:border-zinc-700`}
-                    >
-                      {language === 'en' ? opt.en : opt.es}
-                    </button>
-                  ))}
+                  ].map(opt => {
+                    const active = editDraft?.designStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setEditDraft((d:any)=> ({ ...d, designStyle: opt.id }))}
+                        className={`px-4 py-2 rounded-xl border-2 text-sm font-medium transition-all transform hover:scale-105 ${
+                          active
+                            ? 'bg-gradient-to-r from-purple-100 to-indigo-100 text-purple-800 border-purple-300 shadow-lg'
+                            : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-200 hover:border-gray-300'
+                        }`}
+                      >
+                        {language === 'en' ? opt.en : opt.es}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
               <div className="flex items-center gap-2 mt-2">
@@ -1955,6 +2155,15 @@ export default function SlidesPage() {
                         ...s,
                         imageSearchQuery: s?.imageSearchQuery || `${editDraft.topic || ''} ${subjName || ''} ${s?.title || ''}`.trim() || undefined,
                       }));
+                      // Intentar refrescar la pool de imágenes prebuscadas
+                      try {
+                        const resImgs = await fetch(`/api/search-images?topic=${encodeURIComponent(editDraft.topic || '')}&subject=${encodeURIComponent(subjName)}&n=30&ai=gemini`, { cache: 'no-store' });
+                        if (resImgs.ok) {
+                          const dataImgs = await resImgs.json();
+                          const list = Array.isArray(dataImgs?.urls) ? dataImgs.urls.filter((u:string)=> typeof u === 'string' && u) : [];
+                          setPreviewBgPool(list);
+                        }
+                      } catch {}
                       clearInterval(interval);
                       setEditProgress(100);
                     } catch (e:any) {
@@ -2060,25 +2269,21 @@ export default function SlidesPage() {
                     style={{
                       backgroundImage: previewDesignOnly ? 'none' : (() => {
                         const s = previewSlides[currentSlideIndex];
-                        const primary = toDirectUrl(s.imageUrl) || toDirectUrl(resolveIllustrationUrlByIndex(
+                        // Fondo: prioriza imagen principal (definida por IA o primaria por índice)
+                        const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
+                        const bgUrl = toDirectUrl(s.imageUrl) || (pool[currentSlideIndex + 1] ? toDirectUrl(pool[currentSlideIndex + 1]) : toDirectUrl(resolveIllustrationUrlByIndex(
                           currentSlideIndex + 1,
                           previewMeta.topic,
                           previewMeta.subjectName,
                           s.title,
                           s.content
-                        ));
-                        const secondary = toDirectUrl(resolveSecondaryUrlByIndex(
-                          currentSlideIndex + 1,
-                          previewMeta.topic,
-                          previewMeta.subjectName,
-                          s.content
-                        ));
+                        )));
                         const fallback = toDirectUrl(resolveIllustrationStaticUrl(
                           previewMeta.topic,
                           previewMeta.subjectName,
                           s.title
                         ));
-                        return `url("${primary}") , url("${secondary}") , url("${fallback}")`;
+                        return `url("${bgUrl}") , url("${fallback}")`;
                       })(),
                       backgroundSize: 'cover',
                       backgroundPosition: 'center',
@@ -2133,28 +2338,18 @@ export default function SlidesPage() {
                       alt={previewSlides[currentSlideIndex].title}
                       src={(() => {
                         const s = previewSlides[currentSlideIndex];
-                        const direct = s.imageUrl ? toDirectUrl(s.imageUrl) : undefined;
-                        return direct || toDirectUrl(resolveIllustrationUrlByIndex(
-                          currentSlideIndex + 1,
+                        // Miniatura: fuerza una imagen secundaria distinta por slide (usando sig+1000 para mayor unicidad)
+                        return toDirectUrl(resolveSecondaryUrlByIndex(
+                          currentSlideIndex + 1001,
                           previewMeta.topic,
                           previewMeta.subjectName,
-                          s.title,
                           s.content
                         ));
                       })()}
                       onError={(e) => {
                         const t = e.currentTarget as HTMLImageElement;
                         const s = previewSlides[currentSlideIndex];
-                        // 1) si hay URL directa, ya la probamos; continuar con secundarios
-                        // 2) fallback secundario (proxied)
-                        const first = toDirectUrl(resolveSecondaryUrlByIndex(
-                          currentSlideIndex + 1,
-                          previewMeta.topic,
-                          previewMeta.subjectName,
-                          s.content
-                        ));
-                        if (first && t.src !== first) { t.src = first; return; }
-                        // 3) último recurso estático
+                        // Último recurso estático si falla secundaria
                         const second = toDirectUrl(resolveIllustrationStaticUrl(
                           previewMeta.topic,
                           previewMeta.subjectName,

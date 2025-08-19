@@ -6,7 +6,7 @@ import { z } from 'zod';
 const GenerateSlidesInputSchema = z.object({
   topic: z.string().min(1, 'El tema es requerido'),
   subject: z.string().min(1, 'La asignatura es requerida'),
-  slideCount: z.number().min(1).max(20, 'El número de diapositivas debe estar entre 1 y 20'),
+  slideCount: z.number().min(1).max(30, 'El número de diapositivas debe estar entre 1 y 30'),
   language: z.enum(['es', 'en']).default('es'),
 });
 
@@ -227,6 +227,42 @@ function buildImageKeywords(topic?: string, subject?: string, slide?: BasicSlide
 }
 
 async function tryProviders(query: string, index: number) {
+  // Provider 0: Photom (o servicio compatible) mediante variables de entorno
+  // Admite diferentes nombres de variables para flexibilidad: PHOTOM_API_KEY / PHOTOM_SANDBOX_KEY / SMART_API_KEY
+  // y base configurable: PHOTOM_API_URL / SMART_API_URL. Si están presentes, se intenta primero.
+  const photomKey = process.env.PHOTOM_API_KEY || process.env.PHOTOM_SANDBOX_KEY || process.env.SMART_API_KEY;
+  const photomBase = process.env.PHOTOM_API_URL || process.env.SMART_API_URL;
+  if (photomKey && photomBase) {
+    try {
+      const url = `${photomBase.replace(/\/$/, '')}/search?query=${encodeURIComponent(query)}&limit=1&safe=true&page=${(index % 20) + 1}`;
+      const res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${photomKey}`,
+          Accept: 'application/json'
+        },
+        // Evitar reutilización de caché de edge
+        cache: 'no-store' as any
+      });
+      if (res.ok) {
+        const data: any = await res.json();
+        // Intentos flexibles de extracción de URL según respuestas comunes
+        const candidate =
+          data?.results?.[0]?.url ||
+          data?.results?.[0]?.image_url ||
+          data?.data?.[0]?.url ||
+          data?.data?.[0]?.image_url ||
+          data?.items?.[0]?.link ||
+          data?.images?.[0]?.url ||
+          data?.photos?.[0]?.url;
+        if (typeof candidate === 'string' && candidate) return candidate as string;
+      } else {
+        console.log('Photom provider HTTP error:', res.status, await res.text().catch(()=>''));
+      }
+    } catch (e) {
+      console.log('Photom provider failed:', e);
+    }
+  }
+
   // Provider 1: Pexels
   const pexelsKey = process.env.PEXELS_API_KEY;
   if (pexelsKey) {

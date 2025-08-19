@@ -43,8 +43,16 @@ export async function GET(request: Request) {
       return new NextResponse(TRANSPARENT_PNG, { status: 502, headers: { 'Content-Type': 'image/png' } });
     }
 
-    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
-    const arrayBuffer = await upstream.arrayBuffer();
+    let contentType = upstream.headers.get('content-type') || 'image/jpeg';
+    let arrayBuffer = await upstream.arrayBuffer();
+    // Si el servidor devolvió SVG, responder PNG de placeholder para compatibilidad con pptxgenjs
+    if (/image\/(svg|svg\+xml)/i.test(contentType)) {
+      const ph = await fetch('https://placehold.co/1280x720.png?text=Image+unavailable&background=0b1220&foreground=ffffff', { cache: 'no-store' });
+      if (ph.ok) {
+        arrayBuffer = await ph.arrayBuffer();
+        contentType = 'image/png';
+      }
+    }
     const resp = new NextResponse(arrayBuffer, {
       status: 200,
       headers: {
