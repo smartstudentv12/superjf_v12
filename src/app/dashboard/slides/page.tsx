@@ -28,109 +28,71 @@ type SlideItem = {
 type SlideData = {
   title: string;
   content: string[];
-  // Metadatos visuales opcionales
-  imageSearchQuery?: string;
   imageUrl?: string; // data URL o URL remota pre-resuelta
+  thumbUrl?: string; // miniatura temática pre-elegida para exportar/preview
+  imageSearchQuery?: string;
 };
 
 type DesignTheme = {
   name: string;
   description: string;
   primary: string;
-  // UI (Tailwind) helpers
-  bg: string;
-  title: string;
-  content: string;
-  accent: string;
-  gradient: string;
-  // PPTX helpers (hex colors)
-  bgHex?: string;
-  titleHex?: string;
-  contentHex?: string;
+  bg: string; // clase tailwind opcional
+  title: string; // clase tailwind opcional
+  content: string; // clase tailwind opcional
+  accent: string; // clase tailwind opcional
+  gradient: string; // para chips de UI
+  bgHex: string; // colores hex usados en PPTX
+  titleHex: string;
+  contentHex: string;
 };
 
-// Imagen temática por materia/tópico (URLs públicas). Se usan para ilustrar cada diapositiva.
-// Nota: esta función devuelve una imagen estática aproximada por tema; úsala solo como último recurso.
-const resolveIllustrationStaticUrl = (topic?: string, subjectName?: string, slideTitle?: string) => {
-  const txt = `${topic || ''} ${subjectName || ''} ${slideTitle || ''}`.toLowerCase();
-  // Salud / Sistema Respiratorio (fallback específico)
-  if (/(sistema\s*respirat|respirat|pulmon|tr(a|á)quea|bronqu|alv(e|)ol|diafragma)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1588613259305-59989a937b23?q=80&w=1200&auto=format&fit=crop'; // rayos X pulmones
-  }
-  // Sistema circulatorio
-  if (/(circulator|coraz(ó|o)n|cardio|sangre|arterias|venas)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1530023367847-a683933f417e?q=80&w=1200&auto=format&fit=crop';
-  }
-  // Ciencia / Naturaleza / Biología
-  if (/(ecosistema|biolog|natur|ciencias?\s*natur|ecolog|medio\s*ambiente|ambiente)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?q=80&w=1200&auto=format&fit=crop';
-  }
-  // Matemáticas
-  if (/(mate|álgebra|algebra|geometr|aritm|cálculo|calculo|función|funcion|probabilidad|estat)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1516321497487-e288fb19713f?q=80&w=1200&auto=format&fit=crop';
-  }
-  // Historia / Sociales
-  if (/(historia|sociales|civiliz|revoluc|independenc|edad\s*media|antigua)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1548585742-1df49e7532a6?q=80&w=1200&auto=format&fit=crop';
-  }
-  // Lenguaje / Literatura
-  if (/(lengua|literat|comunicaci|lectura|escritura|idioma|gramática|gramatica)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop';
-  }
-  // Tecnología / Computación
-  if (/(tecnolog|comput|program|informát|informat|robot|ia|inteligencia)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1518779578993-ec3579fee39f?q=80&w=1200&auto=format&fit=crop';
-  }
-  // Geografía / Física de la tierra
-  if (/(geograf|mapa|planeta|tierra|geolog|clima)/.test(txt)) {
-    return 'https://images.unsplash.com/photo-1502920917128-1aa500764cbd?q=80&w=1200&auto=format&fit=crop';
-  }
-  // Predeterminado educativo
-  return 'https://images.unsplash.com/photo-1509062522246-3755977927d7?q=80&w=1200&auto=format&fit=crop';
+// Storage key por usuario
+const getKey = (username?: string | null) => `smart-student-slides-${username || 'anon'}`;
+
+// Normalización básica sin tildes para búsquedas
+const normalizeAscii = (s?: string) => {
+  try {
+    return String(s || '')
+      .normalize('NFD')
+      .replace(/\p{Diacritic}+/gu, '')
+      .replace(/[^\w\s-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  } catch { return String(s || '').toLowerCase(); }
 };
 
-// Normaliza y elimina acentos para mejorar búsquedas
-const normalizeAscii = (s?: string) => (s || '')
-  .normalize('NFD')
-  .replace(/[\u0300-\u036f]+/g, '')
-  .replace(/[^a-z0-9\s]/gi, ' ')
-  .toLowerCase();
-
-// Función de hashing para crear firmas únicas
-const simpleHash = (str: string) => {
+const simpleHash = (input?: string) => {
+  const str = String(input || '');
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
     const char = str.charCodeAt(i);
     hash = (hash << 5) - hash + char;
-    hash |= 0; // Convert to 32bit integer
+    hash |= 0; // fuerza a 32-bit
   }
   return hash;
 };
 
-// Construye palabras clave enriquecidas (en inglés) para obtener imágenes realmente relacionadas
+// Palabras clave enriquecidas para imágenes
 const buildImageKeywords = (topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[]) => {
-  // Incluir el contenido de la slide para enriquecer la búsqueda
   const contentText = Array.isArray(slideContent) ? slideContent.join(' ') : '';
   const txt = `${normalizeAscii(topic)} ${normalizeAscii(subjectName)} ${normalizeAscii(slideTitle)} ${normalizeAscii(contentText)}`.trim();
 
   type Entry = { re: RegExp; terms: string[] };
   const catalog: Entry[] = [
-    // Biología y salud
-    { re: /(respir|pulmon|oxigen|alv(e|)ol|bronq|diafragm|traquea)/, terms: ['respiratory system', 'lungs', 'breathing', 'anatomy', 'human body'] },
+    { re: /(respir|pulmon|oxigen|alveol|bronq|diafragm|traquea)/, terms: ['respiratory system', 'lungs', 'breathing', 'anatomy', 'human body'] },
     { re: /(circul|corazon|cardio|sangre|venas|arterias)/, terms: ['circulatory system', 'heart', 'blood vessels', 'anatomy'] },
     { re: /(digest|estomac|intestin|nutric)/, terms: ['digestive system', 'stomach', 'intestine', 'nutrition', 'anatomy', 'biology'] },
     { re: /(nervi|neurona|cerebr|cerebro)/, terms: ['nervous system', 'brain', 'neurons', 'anatomy', 'biology'] },
     { re: /(celul|celula|cell)/, terms: ['cell biology', 'microscope', 'cell structure', 'organelles', 'biology'] },
     { re: /(ecosist|ecolog|biodivers|ambiente|medio\s*amb)/, terms: ['ecosystem', 'nature', 'forest', 'wildlife', 'plants', 'ecology'] },
-    // Ciencias exactas
-    { re: /(mate|algebr|geometr|calculo)/, terms: ['math', 'algebra', 'equations', 'geometry', 'graphs'] },
+    { re: /(mate|algebr|geometr|calculo|probab|estat)/, terms: ['math', 'algebra', 'equations', 'geometry', 'graphs'] },
     { re: /(fisic|energia|fuerza|movim|newton|veloc|optica)/, terms: ['physics', 'forces', 'motion', 'energy', 'mechanics', 'science'] },
     { re: /(quimic|atomo|molec|reacci|laborat|periodic)/, terms: ['chemistry', 'laboratory', 'molecules', 'atoms', 'periodic table', 'science'] },
-    // Sociales y humanidades
     { re: /(histori|civiliz|revolu|edad\s*media|antigua)/, terms: ['history', 'ancient civilization', 'monuments', 'museum', 'culture'] },
     { re: /(geograf|mapa|clima|relieve|tierra|planeta)/, terms: ['geography', 'map', 'earth', 'landscape', 'climate'] },
     { re: /(lengua|literat|gramat|lectur|escrit)/, terms: ['language', 'literature', 'books', 'reading', 'library'] },
-    // Tecnología y otras áreas
     { re: /(tecnolog|comput|program|robot|ia|inteligencia)/, terms: ['technology', 'computer', 'programming', 'code', 'robotics', 'AI'] },
     { re: /(astronom|sistema\s*solar|planeta|galax|espacio)/, terms: ['astronomy', 'solar system', 'planets', 'space', 'stars'] },
     { re: /(arte|pintur|dibujo|museo)/, terms: ['art', 'painting', 'drawing', 'gallery', 'creative'] },
@@ -140,23 +102,27 @@ const buildImageKeywords = (topic?: string, subjectName?: string, slideTitle?: s
 
   const picked = new Set<string>();
   for (const entry of catalog) {
-    if (entry.re.test(txt)) {
-      entry.terms.forEach(t => picked.add(t));
-    }
+    if (entry.re.test(txt)) entry.terms.forEach(t => picked.add(t));
   }
-
   const ownTokens = normalizeAscii(`${topic} ${slideTitle} ${contentText}`).split(/\s+/).filter(Boolean).slice(0, 8);
   ownTokens.forEach(t => picked.add(t));
-
-  if (picked.size === 0) {
-    ['education', 'learning', 'classroom'].forEach(t => picked.add(t));
-  }
-
+  if (picked.size === 0) ['education', 'learning', 'classroom'].forEach(t => picked.add(t));
   const finalTerms = Array.from(picked).slice(0, 12);
   return encodeURIComponent(finalTerms.join(','));
 };
 
-// Para obtener imágenes distintas por diapositiva usando Unsplash Featured con una firma variable robusta.
+// Des-proxificar URLs para <img> o CSS background
+const toDirectUrl = (u?: string | null) => {
+  if (!u) return '';
+  if (u.startsWith('data:')) return u;
+  try {
+    const m = u.match(/\/api\/image-proxy\?u=(.*)$/);
+    if (m) return decodeURIComponent(m[1]);
+  } catch {}
+  return u;
+};
+
+// Generar URL principal de ilustración por índice
 const resolveIllustrationUrlByIndex = (
   index: number,
   topic?: string,
@@ -164,133 +130,129 @@ const resolveIllustrationUrlByIndex = (
   slideTitle?: string,
   slideContent?: string[]
 ) => {
+  const seed = `${index}:${topic || ''}:${subjectName || ''}:${slideTitle || ''}:${(slideContent || []).join(' ')}`;
+  const sig = Math.abs(simpleHash(seed));
   const q = buildImageKeywords(topic, subjectName, slideTitle, slideContent);
-  // Firma única combinando índice + hash robusto del contenido para maximizar variedad
-  const uniqueContent = `${topic}-${subjectName}-${slideTitle}-${slideContent ? slideContent.join(' ') : ''}`;
-  const sig = `${index}-${simpleHash(uniqueContent)}`;
-  // Unsplash Featured. Tamaño amplio para fondos de slide.
-  const raw = `https://source.unsplash.com/featured/1280x720/?${q}&sig=${sig}`;
-  return `/api/image-proxy?u=${encodeURIComponent(raw)}`;
+  // Unsplash featured con seed estable para variar
+  return `https://source.unsplash.com/featured/1280x720/?${q}&sig=${sig}`;
 };
 
-// Fallback secundario pero manteniendo unicidad por índice (consulta más genérica)
+// URL secundaria alternativa (más genérica) manteniendo unicidad por índice
 const resolveSecondaryUrlByIndex = (
   index: number,
   topic?: string,
   subjectName?: string,
   slideContent?: string[]
 ) => {
-  const q = buildImageKeywords(topic || 'education', subjectName || 'class', undefined, slideContent);
-  const uniqueContent = `${topic}-${subjectName}-fallback-${slideContent ? slideContent.join(' ') : ''}`;
-  const sig = `${index}-${simpleHash(uniqueContent)}`;
-  // Añadimos términos extra codificados para evitar comas crudas en CSS
-  const raw = `https://source.unsplash.com/featured/1280x720/?${q}%2Ceducation%2Clearning%2Cdiagram%2Cillustration%2Cinfographic&sig=${sig}`;
-  return `/api/image-proxy?u=${encodeURIComponent(raw)}`;
+  const seed = `${index}:${topic || ''}:${subjectName || ''}:${(slideContent || []).join(' ')}`;
+  const sig = Math.abs(simpleHash(seed + ':alt'));
+  const q = buildImageKeywords(topic, subjectName, undefined, slideContent);
+  return `https://source.unsplash.com/featured/1280x720/?${q}&sig=${sig}`;
 };
 
-// Utilidad: si la URL viene envuelta por el proxy, devolver la URL directa para previsualización (CSS/img no requieren CORS)
-const toDirectUrl = (url?: string) => {
-  if (!url) return url;
+// Fallback estático aproximado por temática
+const resolveIllustrationStaticUrl = (topic?: string, subjectName?: string, slideTitle?: string) => {
+  const txt = normalizeAscii(`${topic} ${subjectName} ${slideTitle}`);
+  if (/(respir|pulmon|oxigen|alveol|bronq|diafragm|traquea)/.test(txt)) return 'https://images.unsplash.com/photo-1588613259305-59989a937b23?q=80&w=1200&auto=format&fit=crop';
+  if (/(circulator|corazon|cardio|sangre|arterias|venas)/.test(txt)) return 'https://images.unsplash.com/photo-1530023367847-a683933f417e?q=80&w=1200&auto=format&fit=crop';
+  if (/(mate|algebra|geometr|aritm|calculo|funcion|probabil|estat)/.test(txt)) return 'https://images.unsplash.com/photo-1516321497487-e288fb19713f?q=80&w=1200&auto=format&fit=crop';
+  if (/(historia|sociales|civiliz|revoluc|independenc|edad\s*media|antigua)/.test(txt)) return 'https://images.unsplash.com/photo-1548585742-1df49e7532a6?q=80&w=1200&auto=format&fit=crop';
+  if (/(lengua|literat|comunicaci|lectura|escritura|idioma|gramatica)/.test(txt)) return 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop';
+  if (/(tecnolog|comput|program|informat|robot|ia|inteligencia)/.test(txt)) return 'https://images.unsplash.com/photo-1518779578993-ec3579fee39f?q=80&w=1200&auto=format&fit=crop';
+  if (/(geograf|mapa|planeta|tierra|geolog|clima)/.test(txt)) return 'https://images.unsplash.com/photo-1502920917128-1aa500764cbd?q=80&w=1200&auto=format&fit=crop';
+  return 'https://images.unsplash.com/photo-1509062522246-3755977927d7?q=80&w=1200&auto=format&fit=crop';
+};
+
+// Placeholder local en JPG para miniaturas
+const generatePlaceholderJpeg = (topic?: string, subjectName?: string, title?: string, w = 320, h = 200) => {
   try {
-    if (url.startsWith('/api/image-proxy?u=')) {
-      const uParam = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://local').searchParams.get('u');
-      return uParam ? decodeURIComponent(uParam) : url;
-    }
-  } catch {}
-  return url;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.fillStyle = '#e5e7eb';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#4b5563';
+    ctx.font = 'bold 14px sans-serif';
+    const text = (title || topic || subjectName || 'Imagen');
+    ctx.fillText(text.slice(0, 28), 12, h/2);
+    return canvas.toDataURL('image/jpeg', 0.85);
+  } catch { return ''; }
 };
 
-// pptxgenjs espera que la cadena 'data' empiece con 'image/<type>;base64,' (sin el prefijo 'data:').
-// Esta utilidad normaliza cualquier dataURL/base64 a ese formato.
-const toPptxData = (input?: string | null): string | null => {
-  if (!input) return null;
-  try {
-    let s = String(input);
-    // Si viene como dataURL ('data:image/jpeg;base64,AAAA') -> quitar 'data:'
-    if (s.startsWith('data:')) {
-      s = s.slice(5); // 'image/jpeg;base64,AAAA'
-    }
-    // Si ya inicia con 'image/' lo dejamos
-    if (s.startsWith('image/')) return s;
-    // Si parece base64 sin cabecera, agregar JPEG por defecto
-    const base64Only = /^[A-Za-z0-9+/=]+$/.test(s);
-    if (base64Only) return `image/jpeg;base64,${s}`;
-    return s;
-  } catch {
-    return input || null;
-  }
+// Si la cadena ya es dataURL, pásala, si no, null; (pptxgen acepta {data})
+const toPptxData = (dataUrl?: string | null) => {
+  if (!dataUrl) return null;
+  return dataUrl.startsWith('data:') ? dataUrl : null;
 };
 
-const BASE_KEY = "smart-student-slides";
-const getKey = (username?: string | null) => (username ? `${BASE_KEY}_${String(username).toLowerCase()}` : BASE_KEY);
-
-// Temas de diseño disponibles mejorados
+// Temas de diseño (mínimo viable)
 const designThemes: Record<string, DesignTheme> = {
   professional: {
-  name: 'Profesional',
-  description: 'Diseño corporativo y elegante',
-    primary: '#3b82f6',
-    bg: 'bg-gradient-to-br from-slate-50 to-slate-100',
-    title: 'text-slate-800',
-    content: 'text-slate-600',
+    name: 'Profesional',
+    description: 'Diseño corporativo y elegante',
+    primary: '#2563eb',
+    bg: 'bg-slate-50 dark:bg-slate-900',
+    title: 'text-blue-900 dark:text-blue-200',
+    content: 'text-gray-700 dark:text-zinc-200',
     accent: 'border-l-4 border-blue-500',
-  gradient: 'from-blue-500 to-indigo-600',
-  bgHex: '#F8FAFC',
-  titleHex: '#1F2937',
-  contentHex: '#374151'
+    gradient: 'from-blue-500 to-indigo-500',
+    bgHex: '#F8FAFC',
+    titleHex: '#1E40AF',
+    contentHex: '#374151',
   },
   modern: {
-  name: 'Moderno',
-  description: 'Estilo contemporáneo y vibrante',
+    name: 'Moderno',
+    description: 'Estilo contemporáneo y vibrante',
     primary: '#8b5cf6',
-    bg: 'bg-gradient-to-br from-indigo-50 to-purple-50',
-    title: 'text-indigo-800',
-    content: 'text-indigo-600',
-    accent: 'border-l-4 border-indigo-500',
-  gradient: 'from-indigo-500 to-purple-600',
-  bgHex: '#F5F3FF',
-  titleHex: '#3730A3',
-  contentHex: '#4F46E5'
+    bg: 'bg-violet-50 dark:bg-zinc-900',
+    title: 'text-violet-900 dark:text-violet-200',
+    content: 'text-gray-700 dark:text-zinc-200',
+    accent: 'border-l-4 border-violet-500',
+    gradient: 'from-violet-500 to-fuchsia-500',
+    bgHex: '#F5F3FF',
+    titleHex: '#6D28D9',
+    contentHex: '#374151',
   },
   warm: {
-  name: 'Cálido',
-  description: 'Tonos acogedores y energéticos',
-    primary: '#f97316',
-    bg: 'bg-gradient-to-br from-orange-50 to-red-50',
-    title: 'text-orange-800',
-    content: 'text-orange-600',
-    accent: 'border-l-4 border-orange-500',
-  gradient: 'from-orange-500 to-red-500',
-  bgHex: '#FFF7ED',
-  titleHex: '#9A3412',
-  contentHex: '#7C2D12'
+    name: 'Cálido',
+    description: 'Tonos acogedores y energéticos',
+    primary: '#f59e0b',
+    bg: 'bg-amber-50 dark:bg-zinc-900',
+    title: 'text-amber-900 dark:text-amber-200',
+    content: 'text-gray-700 dark:text-zinc-200',
+    accent: 'border-l-4 border-amber-500',
+    gradient: 'from-amber-500 to-orange-500',
+    bgHex: '#FEF3C7',
+    titleHex: '#92400E',
+    contentHex: '#374151',
   },
   nature: {
-  name: 'Naturaleza',
-  description: 'Inspirado en la naturaleza',
+    name: 'Naturaleza',
+    description: 'Inspirado en la naturaleza',
     primary: '#10b981',
-    bg: 'bg-gradient-to-br from-green-50 to-emerald-50',
-    title: 'text-green-800',
-    content: 'text-green-600',
-    accent: 'border-l-4 border-green-500',
-  gradient: 'from-green-500 to-emerald-600',
-  bgHex: '#ECFDF5',
-  titleHex: '#065F46',
-  contentHex: '#065F46'
+    bg: 'bg-emerald-50 dark:bg-zinc-900',
+    title: 'text-emerald-900 dark:text-emerald-200',
+    content: 'text-gray-700 dark:text-zinc-200',
+    accent: 'border-l-4 border-emerald-500',
+    gradient: 'from-emerald-500 to-teal-500',
+    bgHex: '#ECFDF5',
+    titleHex: '#065F46',
+    contentHex: '#374151',
   },
   elegant: {
-  name: 'Elegante',
-  description: 'Sofisticado y refinado',
-    primary: '#a855f7',
-    bg: 'bg-gradient-to-br from-purple-50 to-pink-50',
-    title: 'text-purple-800',
-    content: 'text-purple-600',
-    accent: 'border-l-4 border-purple-500',
-  gradient: 'from-purple-500 to-pink-500',
-  bgHex: '#FAF5FF',
-  titleHex: '#6B21A8',
-  contentHex: '#6B21A8'
-  }
+    name: 'Elegante',
+    description: 'Sofisticado y refinado',
+    primary: '#111827',
+    bg: 'bg-gray-50 dark:bg-zinc-900',
+    title: 'text-gray-900 dark:text-gray-100',
+    content: 'text-gray-700 dark:text-zinc-200',
+    accent: 'border-l-4 border-gray-700',
+    gradient: 'from-gray-700 to-gray-900',
+    bgHex: '#F9FAFB',
+    titleHex: '#111827',
+    contentHex: '#374151',
+  },
 };
 
 export default function SlidesPage() {
@@ -310,7 +272,7 @@ export default function SlidesPage() {
   const [courses, setCourses] = useState<any[]>([]);
   const [subjects, setSubjects] = useState<any[]>([]);
   const [draft, setDraft] = useState<any>({ slideCount: 10, designTheme: 'professional', designStyle: 'accents' });
-  const [designOnly, setDesignOnly] = useState<boolean>(true);
+  const [designOnly, setDesignOnly] = useState<boolean>(false);
   const [autoImages, setAutoImages] = useState<boolean>(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [assignedCourses, setAssignedCourses] = useState<any[]>([]);
@@ -324,12 +286,15 @@ export default function SlidesPage() {
   const [previewSlides, setPreviewSlides] = useState<SlideData[]>([]);
   // Pool de imágenes prebuscadas (hasta 30) por tema, para usar como fondos
   const [previewBgPool, setPreviewBgPool] = useState<string[]>([]);
+  // Fondos ya escogidos para cada slide en vista previa, asegurando unicidad
+  const [previewBgChosen, setPreviewBgChosen] = useState<string[]>([]);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
   const [showPreview, setShowPreview] = useState(false);
   const [previewMeta, setPreviewMeta] = useState<{ topic?: string; subjectName?: string }>({});
   const [previewTheme, setPreviewTheme] = useState<string>('professional');
   const [previewStyle, setPreviewStyle] = useState<string>('accents');
   const [previewDesignOnly, setPreviewDesignOnly] = useState<boolean>(true);
+  const [previewSelectedCourseId, setPreviewSelectedCourseId] = useState<string | undefined>(undefined);
   const [pptxStepReveal] = useState(false);
   const [showDetailedReport, setShowDetailedReport] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -563,6 +528,7 @@ export default function SlidesPage() {
   setPreviewTheme(String(draft.designTheme || 'professional'));
   setPreviewStyle(String(draft.designStyle || 'accents'));
       setPreviewDesignOnly(!autoImages);
+  setPreviewSelectedCourseId(String(draft.courseId || ''));
       
     } catch (error) {
       console.error('Error generating slides:', error);
@@ -767,6 +733,7 @@ export default function SlidesPage() {
         const contentColor = theme.contentHex || '374151';
         const bgColor = theme.bgHex || 'FFFFFF';
   const styleKind = String(it.designStyle || 'accents');
+  const isPreviewExport = String(it?.id || '').startsWith('preview_');
         
         // Slide de título: si useDesignOnly, solo diseño; si no, intenta imagen de fondo
         const slide0 = pptx.addSlide();
@@ -775,7 +742,18 @@ export default function SlidesPage() {
         } else {
           let bgTitle: string | null = null;
           try {
-            bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
+            if (isPreviewExport) {
+              const coverUrl = (Array.isArray(previewBgPool) && previewBgPool[0])
+                ? previewBgPool[0]
+                : resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
+              const data = await toDataUrl(coverUrl);
+              if (data) bgTitle = data;
+            }
+            if (!bgTitle) {
+              // Fallback a la lógica previa (puede variar si no exportamos desde preview)
+              const preResolvedCover = (Array.isArray(previewBgPool) && previewBgPool[0]) ? previewBgPool[0] : null;
+              bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || ''], preResolvedCover as any);
+            }
             if (bgTitle) {
               const asData = toPptxData(bgTitle);
               slide0.background = asData ? ({ data: asData } as any) : ({ fill: bgColor } as any);
@@ -788,6 +766,14 @@ export default function SlidesPage() {
             x: 0, y: 0, w: 10, h: 5.625,
             fill: { color: 'FFFFFF', transparency: 30 },
             line: { color: 'FFFFFF' }
+          } as any);
+        }
+        // En estilo "elegant" y cuando es sólo diseño, añadir franja de legibilidad inferior (similar a panel de preview)
+        if (useDesign && String(it.designTheme || '') === 'elegant') {
+          slide0.addShape(pptx.shapes.RECTANGLE, {
+            x: 0.4, y: 3.2, w: 9.2, h: 2.1,
+            fill: { color: 'FFFFFF', transparency: 35 },
+            line: { color: 'FFFFFF', transparency: 100 }
           } as any);
         }
         if (styleKind === 'grid') {
@@ -805,51 +791,49 @@ export default function SlidesPage() {
           slide0.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: -0.3, y: 5.2, w: 3.0, h: 1.0, fill: { color: '0F172A', transparency: 85 } } as any);
         }
 
-  // Título principal con animación y sombra (dejamos espacio a la derecha para imagen)
-        slide0.addText(title, { 
-          x: 0.6, y: 1.0, w: 8.0, h: 1,
-          fontSize: 36, bold: true, color: titleColor,
-          shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
-          animation: { type: 'fadeIn', duration: 1.2, delay: 0.3 } as any
-        } as any);
-
-        // Información adicional con animaciones escalonadas
-        slide0.addText(`${translate('slidesLabelSubject')}: ${it.subjectName || ''}`, { 
-          x: 0.6, y: 2.0, w: 8.0, h: 0.5,
-          fontSize: 20, color: contentColor,
-          shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.45 } as any,
-          animation: { type: 'slideUp', duration: 0.8, delay: 0.6 } as any
-        } as any);
-        slide0.addText(`${translate('slidesLabelCourse') || 'Curso'}: ${resolveCourseLabel(it.courseId)}`, { 
-          x: 0.6, y: 2.6, w: 8.0, h: 0.5,
-          fontSize: 18, color: contentColor,
-          shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.4 } as any,
-          animation: { type: 'slideUp', duration: 0.8, delay: 0.9 } as any
-        } as any);
-        slide0.addText(`${translate('slidesCreatedAt')}: ${formatDateTime(it.createdAt)}`, { 
-          x: 0.6, y: 3.2, w: 8.0, h: 0.5,
-          fontSize: 14, color: contentColor,
-          shadow: { type: 'outer', color: '000000', blur: 1, offset: 0.5, angle: 45, opacity: 0.35 } as any,
-          animation: { type: 'slideUp', duration: 0.8, delay: 1.2 } as any
-        } as any);
-
-        // Miniatura distinta en la portada (solo si no es diseño-only)
-        if (!useDesign) {
-          try {
-                    const thumb = await getThumbImage(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
-            if (thumb) {
-              const data = toPptxData(thumb);
-              if (data) {
-                slide0.addImage({
-                  data: data as any,
-                  x: 6.8, y: 3.9, w: 3.0, h: 1.9,
-                  line: { color: 'FFFFFF', width: 1 } as any,
-                  shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.5 } as any,
-                } as any);
-              }
-            }
-          } catch {}
+        // Portada: textos abajo (izquierda si profesor, derecha en otros casos)
+        {
+          const courseVal = resolveCourseLabel(it.courseId) || '';
+          const subjectVal = it.subjectName || '';
+          const isTeacher = String(user?.role || '').toLowerCase() === 'teacher';
+          const teacherPrefix = (language === 'en' ? 'Teacher' : 'Profesor');
+          const teacherName = (user?.displayName || user?.username || '—');
+          // Portada: sin prefijos "Tema/Curso/Asignatura"
+          const topicText = title || '';
+          const courseText = courseVal;
+          const subjectText = subjectVal;
+          const align: any = isTeacher ? 'left' : 'right';
+          const x = isTeacher ? 0.6 : 0.6; // ancho cubre ambos lados por w
+          const w = 8.6;
+          slide0.addText(topicText, {
+            x, y: 3.0, w, h: 1,
+            fontSize: 36, bold: true, color: titleColor, align,
+            shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
+            animation: { type: 'fadeIn', duration: 1.0, delay: 0.2 } as any
+          } as any);
+      if (courseVal) {
+            slide0.addText(courseText, {
+        x, y: 3.7, w, h: 0.6,
+              fontSize: 28, bold: true, color: titleColor, align,
+              shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
+              animation: { type: 'fadeIn', duration: 1.0, delay: 0.4 } as any
+            } as any);
+          }
+          if (subjectVal) {
+            slide0.addText(subjectText, {
+        x, y: 4.2, w, h: 0.6,
+        fontSize: 28, bold: true, color: titleColor, align,
+              animation: { type: 'fadeIn', duration: 1.0, delay: 0.6 } as any
+            } as any);
+          }
+          slide0.addText(`${teacherPrefix}: ${teacherName}`, {
+            x, y: 4.8, w, h: 0.6,
+            fontSize: 22, color: contentColor, align,
+            animation: { type: 'fadeIn', duration: 1.0, delay: 0.8 } as any
+          } as any);
         }
+
+  // Mini imagen en portada eliminada (modo profesor)
 
   // Sin imagen superpuesta en modo diseño
 
@@ -865,9 +849,17 @@ export default function SlidesPage() {
             } else {
               let bgDataUrl: string | null = null;
               try {
-                // Intentar usar la pool prebuscada si coincide el índice
-                const poolUrl = Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : undefined;
-                bgDataUrl = await getUniqueBg(idx + 1, it.topic, it.subjectName, slide.title, slide.content, ((slide as any).imageUrl || poolUrl) as any);
+                if (isPreviewExport) {
+                  const chosen = (Array.isArray(previewBgChosen) && previewBgChosen[idx]) ? previewBgChosen[idx]
+                    : ((slide as any).imageUrl || (Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, slide.title, slide.content)));
+                  const data = chosen ? await toDataUrl(chosen) : null;
+                  if (data) bgDataUrl = data;
+                }
+                if (!bgDataUrl) {
+                  // Fallback a la lógica previa con unicidad
+                  const poolUrl = Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : undefined;
+                  bgDataUrl = await getUniqueBg(idx + 1, it.topic, it.subjectName, slide.title, slide.content, ((slide as any).imageUrl || poolUrl) as any);
+                }
                 if (bgDataUrl) {
                   const asData = toPptxData(bgDataUrl);
                   s.background = asData ? ({ data: asData } as any) : ({ fill: bgColor } as any);
@@ -917,23 +909,7 @@ export default function SlidesPage() {
               } as any);
             });
 
-            // Miniatura distinta al fondo en cada slide (no en modo diseño-only)
-            if (!useDesign) {
-              try {
-                const thumb = await getThumbImage(idx + 1, it.topic, it.subjectName, slide.title, slide.content);
-                if (thumb) {
-                  const data = toPptxData(thumb);
-                  if (data) {
-                    s.addImage({
-                      data: data as any,
-                      x: 6.8, y: 3.9, w: 3.0, h: 1.9,
-                      line: { color: 'FFFFFF', width: 1 } as any,
-                      shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.5 } as any,
-                    } as any);
-                  }
-                }
-              } catch {}
-            }
+            // Mini imagen superpuesta eliminada en contenido (modo profesor)
 
             // Sin imagen superpuesta en modo diseño
           }
@@ -1624,18 +1600,106 @@ export default function SlidesPage() {
     return [...list].sort((a,b)=> b.createdAt - a.createdAt);
   }, [items, user]);
 
+  // Helper: abrir vista previa y precargar posibles fondos/miniaturas
+  const openPreview = async (it: SlideItem) => {
+    setPreviewSlides(it.slides || []);
+    setCurrentSlideIndex(0);
+    setShowPreview(true);
+    setPreviewMeta({ topic: it.topic, subjectName: it.subjectName });
+    setPreviewTheme(String(it.designTheme || 'professional'));
+    setPreviewStyle(String(it.designStyle || 'accents'));
+    setPreviewDesignOnly(it.useDesignOnly !== false);
+  setPreviewSelectedCourseId(String(it.courseId || ''));
+    // Intentar precargar un pool de imágenes para miniaturas y fondos
+    try {
+      const len = Math.max(1, (it.slides?.length || Number(it.slideCount || 10)) + 1);
+      if (it.topic && it.subjectName) {
+        const res = await fetch(`/api/search-images?topic=${encodeURIComponent(it.topic)}&subject=${encodeURIComponent(it.subjectName)}&n=${Math.min(31, len)}&ai=gemini`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          const list = Array.isArray(data?.urls) ? data.urls.filter((u:string)=> typeof u === 'string' && u) : [];
+          setPreviewBgPool(list);
+        } else {
+          setPreviewBgPool([]);
+        }
+      } else {
+        setPreviewBgPool([]);
+      }
+    } catch { setPreviewBgPool([]); }
+  };
+
+  // Calcular fondos únicos para cada slide en la vista previa cuando haya datos
+  useEffect(() => {
+    try {
+      if (!showPreview || !previewSlides || previewSlides.length === 0) {
+        setPreviewBgChosen([]);
+        return;
+      }
+      const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
+      const used = new Set<string>();
+      const chosen: string[] = [];
+      const thumbs: string[] = [];
+      for (let idx = 0; idx < previewSlides.length; idx++) {
+        const s = previewSlides[idx];
+        const candidates = [
+          toDirectUrl(s.imageUrl),
+          pool[idx + 1] ? toDirectUrl(pool[idx + 1]) : undefined,
+          toDirectUrl(resolveIllustrationUrlByIndex(idx + 1, previewMeta.topic, previewMeta.subjectName, s.title, s.content)),
+          toDirectUrl(resolveSecondaryUrlByIndex(idx + 1, previewMeta.topic, previewMeta.subjectName, s.content)),
+          toDirectUrl(resolveIllustrationUrlByIndex(idx + 1001, previewMeta.topic, previewMeta.subjectName, s.title, s.content)),
+          toDirectUrl(resolveSecondaryUrlByIndex(idx + 2002, previewMeta.topic, previewMeta.subjectName, s.content)),
+          toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, s.title)),
+        ].filter(Boolean) as string[];
+        let pick = candidates.find((u) => u && !used.has(u));
+        if (!pick) pick = candidates[0] || '';
+        chosen[idx] = pick || '';
+        if (pick) used.add(pick);
+
+        // Miniatura distinta al fondo
+        const thumbCandidates = [
+          toDirectUrl(resolveSecondaryUrlByIndex(idx + 1001, previewMeta.topic, previewMeta.subjectName, s.content)),
+          pool[idx + 2] ? toDirectUrl(pool[idx + 2]) : undefined,
+          toDirectUrl(resolveIllustrationUrlByIndex(idx + 2002, previewMeta.topic, previewMeta.subjectName, s.title, s.content)),
+          toDirectUrl(resolveSecondaryUrlByIndex(idx + 3003, previewMeta.topic, previewMeta.subjectName, s.content)),
+          toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, s.title)),
+        ].filter(Boolean) as string[];
+        const thumbPick = thumbCandidates.find(u => u && u !== pick) || thumbCandidates[0] || '';
+        thumbs[idx] = thumbPick || '';
+      }
+      setPreviewBgChosen(chosen);
+      // Persistir thumbUrl en previewSlides para que el exportador PPTX lo use, evitando actualizaciones redundantes
+      try {
+        const needUpdate = Array.isArray(previewSlides) && previewSlides.some((sl, i) => {
+          const nextThumb = thumbs[i] || sl.thumbUrl || '';
+          return (sl.thumbUrl || '') !== nextThumb;
+        });
+        if (needUpdate) {
+          setPreviewSlides(prev => prev.map((sl, i) => {
+            const nextThumb = thumbs[i] || sl.thumbUrl;
+            return (sl.thumbUrl === nextThumb) ? sl : { ...sl, thumbUrl: nextThumb };
+          }));
+        }
+      } catch {}
+    } catch {
+      setPreviewBgChosen([]);
+    }
+  }, [
+    showPreview,
+    previewSlides?.length,
+    previewBgPool?.length,
+    previewMeta.topic,
+    previewMeta.subjectName
+  ]);
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 dark:from-slate-900 dark:via-slate-800 dark:to-slate-900">
       {/* Hero Header */}
-  <div className="relative overflow-hidden bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 text-white max-w-7xl mx-auto rounded-3xl">
+      <div className="relative overflow-hidden bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 text-white max-w-7xl mx-auto rounded-3xl">
         <div className="absolute inset-0 bg-black/20"></div>
-        <div className="relative px-6 py-12">
-          <div className="flex items-center justify-center mb-4">
-            <div className="relative">
-              <div className="absolute inset-0 bg-gradient-to-r from-yellow-400 to-orange-500 rounded-full blur-lg opacity-70 animate-pulse"></div>
-              <div className="relative bg-white/20 backdrop-blur-sm rounded-full p-4">
-                <Presentation className="w-12 h-12 text-white" />
-              </div>
+        <div className="relative p-8">
+          <div className="flex justify-center">
+            <div className="relative bg-white/20 backdrop-blur-sm rounded-full p-4">
+              <Presentation className="w-12 h-12 text-white" />
             </div>
           </div>
           <h1 className="text-4xl font-bold text-center mb-2 bg-gradient-to-r from-white to-blue-100 bg-clip-text text-transparent">
@@ -1648,7 +1712,7 @@ export default function SlidesPage() {
             <div className="flex items-center gap-4 text-sm text-blue-200">
               <div className="flex items-center gap-1">
                 <Brain className="w-4 h-4" />
-                <span>{translate('slidesFeatureAI') || 'Generación con IA'}</span>
+                <span>{translate('slidesFeatureAi') || 'Asistencia IA'}</span>
               </div>
               <div className="flex items-center gap-1">
                 <Download className="w-4 h-4" />
@@ -1775,7 +1839,7 @@ export default function SlidesPage() {
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setDraft((d:any) => { setDesignOnly(true); return ({ ...d, designTheme: key }); })}
+                  onClick={() => setDraft((d:any) => ({ ...d, designTheme: key }))}
                   className={`p-3 rounded-xl border-2 text-left transition-all transform hover:scale-105 ${
                     draft.designTheme === key 
                       ? 'border-blue-500 bg-gradient-to-r from-blue-50 to-indigo-50 shadow-lg dark:from-zinc-800 dark:to-zinc-800 dark:text-zinc-100' 
@@ -1787,9 +1851,30 @@ export default function SlidesPage() {
                     <div 
                       className={`w-4 h-4 rounded-full bg-gradient-to-r ${theme.gradient} shadow-sm`}
                     />
-                    <span className="font-semibold text-sm text-gray-900 dark:text-zinc-100">{translate(`slidesTheme${key.charAt(0).toUpperCase()}${key.slice(1)}Name`) || theme.name}</span>
+                    <span className="font-semibold text-sm text-gray-900 dark:text-zinc-100">{
+                      tr(
+                        `slidesTheme${key.charAt(0).toUpperCase()}${key.slice(1)}Name`,
+                        theme.name,
+                        // Fallback en inglés para las 5 claves conocidas
+                        key === 'professional' ? 'Professional' :
+                        key === 'modern' ? 'Modern' :
+                        key === 'warm' ? 'Warm' :
+                        key === 'nature' ? 'Nature' :
+                        key === 'elegant' ? 'Elegant' : theme.name
+                      )
+                    }</span>
                   </div>
-                  <p className="text-xs text-gray-500 dark:text-zinc-300">{translate(`slidesTheme${key.charAt(0).toUpperCase()}${key.slice(1)}Desc`) || theme.description}</p>
+                  <p className="text-xs text-gray-500 dark:text-zinc-300">{
+                    tr(
+                      `slidesTheme${key.charAt(0).toUpperCase()}${key.slice(1)}Desc`,
+                      theme.description,
+                      key === 'professional' ? 'Corporate and elegant design' :
+                      key === 'modern' ? 'Contemporary and vibrant style' :
+                      key === 'warm' ? 'Cozy and energetic tones' :
+                      key === 'nature' ? 'Inspired by nature' :
+                      key === 'elegant' ? 'Sophisticated and refined' : theme.description
+                    )
+                  }</p>
                 </button>
               ))}
             </div>
@@ -1820,29 +1905,17 @@ export default function SlidesPage() {
                 })}
               </div>
             </div>
-            <div className="mt-3 flex items-center gap-3">
-              <input
-                id="use-design-only"
-                type="checkbox"
-                className="h-4 w-4 rounded border-gray-300 text-lime-600 focus:ring-lime-500"
-                checked={designOnly}
-                onChange={(e)=> setDesignOnly(e.target.checked)}
-              />
-              <label htmlFor="use-design-only" className="text-sm text-gray-700 dark:text-zinc-200">
-                {tr('slidesUseDesignOnly', 'Usar solo diseño (sin imágenes)', 'Design only (no images)')}
-              </label>
-            </div>
-            {/* Auto imágenes */}
-            <div className="mt-2 flex items-center gap-3">
+      {/* Opción única: Diseño o Imágenes */}
+      <div className="mt-3 flex items-center gap-3">
               <input
                 id="auto-images"
                 type="checkbox"
                 className="h-4 w-4 rounded border-gray-300 text-lime-600 focus:ring-lime-500"
                 checked={autoImages}
-                onChange={(e)=> setAutoImages(e.target.checked)}
+        onChange={(e)=> { setAutoImages(e.target.checked); setDesignOnly(!e.target.checked); }}
               />
               <label htmlFor="auto-images" className="text-sm text-gray-700 dark:text-zinc-200">
-                Agregar imágenes automáticamente por diapositiva
+        Agregar Imagenes Automaticamente
               </label>
             </div>
           </div>
@@ -1932,20 +2005,11 @@ export default function SlidesPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   {/* Preview Button */}
-                  {it.slides && it.slides.length > 0 && (
+          {it.slides && it.slides.length > 0 && (
                     <Button
                       variant="outline"
                       className="p-2 text-blue-600 focus-visible:ring-2 focus-visible:ring-blue-500 border-blue-300 hover:bg-transparent hover:text-blue-600 hover:border-blue-300"
-                      onClick={() => {
-                        setPreviewSlides(it.slides || []);
-                        setCurrentSlideIndex(0);
-                        setShowPreview(true);
-                        setPreviewMeta({ topic: it.topic, subjectName: it.subjectName });
-                        setPreviewTheme(String(it.designTheme || 'professional'));
-                        setPreviewStyle(String(it.designStyle || 'accents'));
-                        // Por defecto activar diseño-only si el item no define lo contrario
-                        setPreviewDesignOnly(it.useDesignOnly !== false);
-                      }}
+            onClick={() => { openPreview(it); }}
                       title={translate('slidesBtnPreview') || 'Vista previa'}
                       aria-label={translate('slidesBtnPreview') || 'Vista previa'}
                     >
@@ -2095,13 +2159,13 @@ export default function SlidesPage() {
               </div>
               <div className="flex items-center gap-2 mt-2">
                 <input
-                  id="edit-use-design-only"
+                  id="edit-auto-images"
                   type="checkbox"
                   className="h-4 w-4 rounded border-gray-300 text-lime-600 focus:ring-lime-500"
-          checked={Boolean(editDraft?.useDesignOnly)}
-          onChange={(e)=> setEditDraft((d:any)=> ({ ...d, useDesignOnly: e.target.checked }))}
+                  checked={!Boolean(editDraft?.useDesignOnly)}
+                  onChange={(e)=> setEditDraft((d:any)=> ({ ...d, useDesignOnly: !e.target.checked }))}
                 />
-                <label htmlFor="edit-use-design-only" className="text-xs">{tr('slidesUseDesignOnly', 'Usar solo diseño (sin imágenes)', 'Design only (no images)')}</label>
+                <label htmlFor="edit-auto-images" className="text-xs">Agregar Imagenes Automaticamente</label>
               </div>
             </div>
             <div className="flex justify-end gap-2">
@@ -2217,7 +2281,7 @@ export default function SlidesPage() {
             <div className="flex justify-end gap-2">
               <Button
                 variant="outline"
-                className="p-2 text-gray-700 hover:text-gray-800 focus-visible:ring-2 focus-visible:ring-gray-400 border-gray-300 hover:border-gray-400"
+                className="p-2 bg-transparent hover:bg-transparent dark:hover:bg-transparent text-gray-700 hover:text-gray-800 focus-visible:ring-2 focus-visible:ring-gray-400 border-gray-300 hover:border-gray-400 dark:text-zinc-200 dark:hover:text-zinc-100 dark:border-zinc-700 dark:hover:border-zinc-500 dark:focus-visible:ring-zinc-600"
                 onClick={() => setConfirmDeleteId(null)}
               >
                 {tr('cancelButton', 'Cancelar', 'Cancel')}
@@ -2242,11 +2306,16 @@ export default function SlidesPage() {
               <h3 className="text-lg font-semibold dark:text-zinc-100">{translate('slidesPreviewTitle') || 'Vista Previa de Diapositivas'}</h3>
               <div className="flex items-center gap-3">
                 <span className="text-sm text-gray-500 dark:text-zinc-400">
-                  {currentSlideIndex + 1} {translate('slidesOf') || 'de'} {previewSlides.length}
+                  {currentSlideIndex + 1} {translate('slidesOf') || 'de'} {(Array.isArray(previewSlides) ? previewSlides.length : 0) + 1}
                 </span>
                 <label className="flex items-center gap-2 text-xs text-gray-600 dark:text-zinc-300">
-                  <input type="checkbox" className="h-3 w-3" checked={previewDesignOnly} onChange={(e)=> setPreviewDesignOnly(e.target.checked)} />
-                  {tr('slidesUseDesignOnly', 'Solo diseño', 'Design only')}
+                  <input
+                    type="checkbox"
+                    className="h-3 w-3"
+                    checked={!previewDesignOnly}
+                    onChange={(e)=> setPreviewDesignOnly(!e.target.checked)}
+                  />
+                  Agregar Imagenes Automaticamente
                 </label>
                 <Button
                   variant="outline"
@@ -2263,125 +2332,225 @@ export default function SlidesPage() {
             <div className="flex-1 overflow-hidden flex">
               {/* Slide Content */}
               <div className="flex-1 p-6 overflow-y-auto">
-                {previewSlides[currentSlideIndex] && (
-                  <div
-                    className={`relative overflow-hidden border rounded-lg min-h-[400px] dark:border-zinc-800`}
-                    style={{
-                      backgroundImage: previewDesignOnly ? 'none' : (() => {
-                        const s = previewSlides[currentSlideIndex];
-                        // Fondo: prioriza imagen principal (definida por IA o primaria por índice)
-                        const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
-                        const bgUrl = toDirectUrl(s.imageUrl) || (pool[currentSlideIndex + 1] ? toDirectUrl(pool[currentSlideIndex + 1]) : toDirectUrl(resolveIllustrationUrlByIndex(
-                          currentSlideIndex + 1,
-                          previewMeta.topic,
-                          previewMeta.subjectName,
-                          s.title,
-                          s.content
-                        )));
-                        const fallback = toDirectUrl(resolveIllustrationStaticUrl(
-                          previewMeta.topic,
-                          previewMeta.subjectName,
-                          s.title
-                        ));
-                        return `url("${bgUrl}") , url("${fallback}")`;
-                      })(),
-                      backgroundSize: 'cover',
-                      backgroundPosition: 'center',
-                      backgroundRepeat: 'no-repeat',
-                      backgroundColor: designThemes[previewTheme]?.bgHex || '#F8FAFC',
-                    }}
-                  >
-                    {!previewDesignOnly && <div className="absolute inset-0 bg-white/30 dark:bg-black/30" />}
-                    {previewDesignOnly && (
-                      <>
-                        {previewStyle === 'grid' ? (
+                {(() => {
+                  const totalSlides = (Array.isArray(previewSlides) ? previewSlides.length : 0) + 1; // +1 portada
+                  const isCover = currentSlideIndex === 0;
+                  const contentIndex = currentSlideIndex - 1;
+                  const hasContent = isCover || (previewSlides[contentIndex] !== undefined);
+                  if (!hasContent) return null;
+                  const s = isCover ? null : previewSlides[contentIndex];
+                  const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
+                  return (
+                    <div
+                      className={`relative overflow-hidden border rounded-lg min-h-[400px] dark:border-zinc-800`}
+                      style={{
+                        backgroundImage: previewDesignOnly ? 'none' : (() => {
+                          if (isCover) {
+                            const primary = pool[0] ? toDirectUrl(pool[0]) : toDirectUrl(resolveIllustrationUrlByIndex(0, previewMeta.topic, previewMeta.subjectName, previewMeta.topic, [previewMeta.topic || '', previewMeta.subjectName || '']));
+                            const fallback = toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic));
+                            return `url("${primary}") , url("${fallback}")`;
+                          }
+                          const chosen = Array.isArray(previewBgChosen) ? previewBgChosen[contentIndex] : undefined;
+                          const computed = toDirectUrl((s as any)?.imageUrl) || (pool[contentIndex + 1] ? toDirectUrl(pool[contentIndex + 1]) : toDirectUrl(resolveIllustrationUrlByIndex(
+                            contentIndex + 1,
+                            previewMeta.topic,
+                            previewMeta.subjectName,
+                            (s as any)?.title,
+                            (s as any)?.content
+                          )));
+                          const bgUrl = chosen || computed;
+                          const fallback = toDirectUrl(resolveIllustrationStaticUrl(
+                            previewMeta.topic,
+                            previewMeta.subjectName,
+                            (s as any)?.title
+                          ));
+                          return `url("${bgUrl}") , url("${fallback}")`;
+                        })(),
+                        backgroundSize: 'cover',
+                        backgroundPosition: 'center',
+                        backgroundRepeat: 'no-repeat',
+                        backgroundColor: designThemes[previewTheme]?.bgHex || '#F8FAFC',
+                      }}
+                    >
+                      {!previewDesignOnly && <div className="absolute inset-0 bg-white/30 dark:bg-black/30" />}
+                      {previewDesignOnly && (
+                        <>
+                          {previewStyle === 'grid' ? (
+                            <>
+                              {[1,2,3,4,5].map(i => (
+                                <div key={`h-${i}`} className="absolute" style={{ top: 20 + i*48, left: 16, right: 220, height: 1, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.15 }} />
+                              ))}
+                              {[1,2,3,4].map(i => (
+                                <div key={`v-${i}`} className="absolute" style={{ top: 16, bottom: 80, left: 16 + i*140, width: 1, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.12 }} />
+                              ))}
+                            </>
+                          ) : previewStyle === 'bubbles' ? (
+                            <>
+                              <div className="absolute" style={{ top: 56, right: 28, width: 140, height: 140, borderRadius: 9999, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.28, boxShadow: '0 8px 20px rgba(0,0,0,0.18)' }} />
+                              <div className="absolute" style={{ top: 180, right: 160, width: 80, height: 80, borderRadius: 9999, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.22 }} />
+                              <div className="absolute" style={{ bottom: 24, left: -10, width: 160, height: 60, borderRadius: 24, backgroundColor: 'rgba(15,23,42,0.15)' }} />
+                            </>
+                          ) : (
+                            <>
+                              <div className="absolute" style={{ top: 16, left: 24, width: 220, height: 10, borderRadius: 8, backgroundColor: designThemes[previewTheme]?.primary || '#2563eb', opacity: 0.25 }} />
+                              <div className="absolute" style={{ top: 60, right: 32, width: 160, height: 110, borderRadius: 16, backgroundColor: designThemes[previewTheme]?.primary || '#2563eb', opacity: 0.3, boxShadow: '0 8px 20px rgba(0,0,0,0.18)' }} />
+                              <div className="absolute" style={{ bottom: 18, left: -20, width: 180, height: 60, borderRadius: 18, backgroundColor: 'rgba(15,23,42,0.15)' }} />
+                            </>
+                          )}
+                        </>
+                      )}
+                      <div className="relative p-6">
+                        {isCover ? (
                           <>
-                            {[1,2,3,4,5].map(i => (
-                              <div key={`h-${i}`} className="absolute" style={{ top: 20 + i*48, left: 16, right: 220, height: 1, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.15 }} />
-                            ))}
-                            {[1,2,3,4].map(i => (
-                              <div key={`v-${i}`} className="absolute" style={{ top: 16, bottom: 80, left: 16 + i*140, width: 1, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.12 }} />
-                            ))}
-                          </>
-                        ) : previewStyle === 'bubbles' ? (
-                          <>
-                            <div className="absolute" style={{ top: 56, right: 28, width: 140, height: 140, borderRadius: 9999, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.28, boxShadow: '0 8px 20px rgba(0,0,0,0.18)' }} />
-                            <div className="absolute" style={{ top: 180, right: 160, width: 80, height: 80, borderRadius: 9999, backgroundColor: (designThemes[previewTheme]?.primary || '#2563eb'), opacity: 0.22 }} />
-                            <div className="absolute" style={{ bottom: 24, left: -10, width: 160, height: 60, borderRadius: 24, backgroundColor: 'rgba(15,23,42,0.15)' }} />
+                            {previewTheme === 'elegant' && (
+                              <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-40 bg-gradient-to-t from-black/60 to-transparent dark:from-black/70" />
+                            )}
+                            {(() => {
+                              const isTeacher = String(user?.role || '').toLowerCase() === 'teacher';
+                              const outerPos = isTeacher ? 'left-0' : 'right-0';
+                              const innerSide = isTeacher ? 'mr-auto text-left' : 'ml-auto text-right';
+                              return (
+                                <div className={`absolute bottom-0 ${outerPos} p-6 w-full`}>
+                                  {(() => {
+                                    const courseVal = resolveCourseLabel(previewSelectedCourseId);
+                                    const subjectVal = previewMeta.subjectName || '';
+                                    return (
+                                      <div className={`max-w-[75%] ${innerSide} p-4 rounded-md ${previewTheme === 'elegant' ? 'bg-white/70 dark:bg-black/60 backdrop-blur-sm shadow-lg ring-1 ring-white/10 dark:ring-white/20' : ''}`}>
+                                        <h2 className={`text-4xl font-bold ${designThemes[previewTheme]?.title || 'text-blue-900'}`}>
+                                          {previewMeta.topic || ''}
+                                        </h2>
+                                        <div className="mt-3 space-y-1">
+                                          {!!courseVal && (
+                                            <div className={`${designThemes[previewTheme]?.title || 'text-blue-900'} text-xl font-semibold mt-2`}>
+                                              {courseVal}
+                                            </div>
+                                          )}
+                                          {!!subjectVal && (
+                                            <div className={`${designThemes[previewTheme]?.title || 'text-blue-900'} text-xl font-semibold`}>
+                                              {subjectVal}
+                                            </div>
+                                          )}
+                                          <div className={`${designThemes[previewTheme]?.content || 'text-gray-700 dark:text-zinc-200'} text-lg`}>
+                                            {(language === 'en' ? 'Teacher' : 'Profesor')}: {user?.displayName || user?.username || ''}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
+                              );
+                            })()}
                           </>
                         ) : (
                           <>
-                            <div className="absolute" style={{ top: 16, left: 24, width: 220, height: 10, borderRadius: 8, backgroundColor: designThemes[previewTheme]?.primary || '#2563eb', opacity: 0.25 }} />
-                            <div className="absolute" style={{ top: 60, right: 32, width: 160, height: 110, borderRadius: 16, backgroundColor: designThemes[previewTheme]?.primary || '#2563eb', opacity: 0.3, boxShadow: '0 8px 20px rgba(0,0,0,0.18)' }} />
-                            <div className="absolute" style={{ bottom: 18, left: -20, width: 180, height: 60, borderRadius: 18, backgroundColor: 'rgba(15,23,42,0.15)' }} />
+                            <h2 className={`text-2xl font-bold mb-4 ${designThemes[previewTheme]?.title || 'text-blue-900'}`}>
+                              {(s as any)?.title}
+                            </h2>
+                            <div className="space-y-3" key={`content-${contentIndex}`}>
+                              {(s as any)?.content.map((point: string, idx: number) => (
+                                <div key={idx} className="flex items-start ss-anim" style={{ animationDelay: `${idx * 80}ms` }}>
+                                  <span className="mr-2" style={{ color: designThemes[previewTheme]?.primary || '#2563eb' }}>•</span>
+                                  <span className={`${designThemes[previewTheme]?.content || 'text-gray-700 dark:text-zinc-200'}`}>{point}</span>
+                                </div>
+                              ))}
+                            </div>
                           </>
                         )}
-                      </>
-                    )}
-                    <div className="relative p-6">
-                      <h2 className={`text-2xl font-bold mb-4 ${designThemes[previewTheme]?.title || 'text-blue-900'}`}>
-                        {previewSlides[currentSlideIndex].title}
-                      </h2>
-                      <div className="space-y-3" key={`content-${currentSlideIndex}`}>
-                        {previewSlides[currentSlideIndex].content.map((point, idx) => (
-                          <div key={idx} className="flex items-start ss-anim" style={{ animationDelay: `${idx * 80}ms` }}>
-                            <span className="mr-2" style={{ color: designThemes[previewTheme]?.primary || '#2563eb' }}>•</span>
-                            <span className={`${designThemes[previewTheme]?.content || 'text-gray-700 dark:text-zinc-200'}`}>{point}</span>
-                          </div>
-                        ))}
                       </div>
-                    </div>
 
-                    {/* Imagen temática visible dentro del slide (además del fondo) */}
-                    {!previewDesignOnly && <img
-                      className="hidden sm:block absolute right-4 bottom-4 z-10 w-40 h-28 md:w-56 md:h-36 object-cover rounded-md shadow-md border border-white/60 dark:border-zinc-700"
-                      alt={previewSlides[currentSlideIndex].title}
-                      src={(() => {
-                        const s = previewSlides[currentSlideIndex];
-                        // Miniatura: fuerza una imagen secundaria distinta por slide (usando sig+1000 para mayor unicidad)
-                        return toDirectUrl(resolveSecondaryUrlByIndex(
-                          currentSlideIndex + 1001,
-                          previewMeta.topic,
-                          previewMeta.subjectName,
-                          s.content
-                        ));
-                      })()}
-                      onError={(e) => {
-                        const t = e.currentTarget as HTMLImageElement;
-                        const s = previewSlides[currentSlideIndex];
-                        // Último recurso estático si falla secundaria
-                        const second = toDirectUrl(resolveIllustrationStaticUrl(
-                          previewMeta.topic,
-                          previewMeta.subjectName,
-                          s.title
-                        ));
-                        if (second && t.src !== second) { t.src = second; }
-                      }}
-                    />}
-                  </div>
-                )}
+                      {/* (Mini imagen superpuesta eliminada intencionalmente en modo profesor) */}
+                    </div>
+                  );
+                })()}
               </div>
               
               {/* Slide Navigation */}
               <div className="w-64 border-l bg-gray-50 p-4 overflow-y-auto dark:bg-zinc-900 dark:border-zinc-800">
                 <h4 className="font-medium mb-3 text-sm dark:text-zinc-300">{translate('slidesSidebarTitle') || 'Diapositivas'}</h4>
                 <div className="space-y-2">
-                  {previewSlides.map((slide, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => setCurrentSlideIndex(idx)}
-                      className={`w-full text-left p-2 rounded text-xs border transition-colors ${
-                        currentSlideIndex === idx
-                          ? 'bg-lime-100 border-lime-300 text-lime-900 dark:bg-lime-950/30 dark:border-lime-700 dark:text-lime-100'
-                          : 'bg-white border-gray-200 hover:bg-lime-100 dark:bg-zinc-800 dark:border-zinc-700 dark:hover:bg-lime-900/30 dark:text-zinc-100'
-                      }`}
-                    >
-                      <div className="font-medium truncate">{slide.title}</div>
-                      <div className="text-gray-500 mt-1 dark:text-zinc-400">
-                        {slide.content.length} {translate('slidesPoints') || 'puntos'}
+                  {/* Portada */}
+                  <button
+                    onClick={() => setCurrentSlideIndex(0)}
+                    className={`w-full text-left p-2 rounded text-xs border transition-colors ${
+                      currentSlideIndex === 0
+                        ? 'bg-lime-100 border-lime-300 text-lime-900 dark:bg-lime-950/30 dark:border-lime-700 dark:text-lime-100'
+                        : 'bg-white border-gray-200 hover:bg-lime-100 dark:bg-zinc-800 dark:border-zinc-700 dark:hover:bg-lime-900/30 dark:text-zinc-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="relative w-14 h-10 rounded overflow-hidden border border-white/40 dark:border-zinc-600 bg-gray-200 dark:bg-zinc-700 shrink-0">
+                        {!previewDesignOnly && (
+                          <img
+                            src={(() => {
+                              const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
+                              const primary = (pool[0] ? toDirectUrl(pool[0]) : toDirectUrl(resolveIllustrationUrlByIndex(0, previewMeta.topic, previewMeta.subjectName, previewMeta.topic, [previewMeta.topic || '', previewMeta.subjectName || ''])));
+                              return primary || '';
+                            })()}
+                            alt="Portada"
+                            className="absolute inset-0 w-full h-full object-cover"
+                            onError={(e)=>{
+                              const t = e.currentTarget as HTMLImageElement;
+                              const fallback = toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic));
+                              if (fallback && t.src !== fallback) t.src = fallback;
+                            }}
+                          />
+                        )}
                       </div>
-                    </button>
-                  ))}
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">Portada</div>
+                        <div className="text-gray-500 mt-1 dark:text-zinc-400">{resolveCourseLabel(previewSelectedCourseId)}</div>
+                      </div>
+                    </div>
+                  </button>
+                  {previewSlides.map((slide, idx) => {
+                    const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
+                    // Miniatura: usa misma lógica que el fondo → imageUrl (IA) → pool → primaria por índice
+                    const bgPrimary = toDirectUrl(slide.imageUrl) || toDirectUrl(pool[idx + 1]) || toDirectUrl(resolveIllustrationUrlByIndex(idx + 1, previewMeta.topic, previewMeta.subjectName, slide.title, slide.content));
+                    const bgSecondary = toDirectUrl(resolveSecondaryUrlByIndex(idx + 1, previewMeta.topic, previewMeta.subjectName, slide.content));
+                    const bgFallback = toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, slide.title));
+                    return (
+                      <button
+                        key={idx}
+                        onClick={() => setCurrentSlideIndex(idx + 1)}
+                        className={`w-full text-left p-2 rounded text-xs border transition-colors ${
+                          currentSlideIndex === (idx + 1)
+                            ? 'bg-lime-100 border-lime-300 text-lime-900 dark:bg-lime-950/30 dark:border-lime-700 dark:text-lime-100'
+                            : 'bg-white border-gray-200 hover:bg-lime-100 dark:bg-zinc-800 dark:border-zinc-700 dark:hover:bg-lime-900/30 dark:text-zinc-100'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          {/* Miniatura con imagen temática */}
+                          <div className="relative w-14 h-10 rounded overflow-hidden border border-white/40 dark:border-zinc-600 bg-gray-200 dark:bg-zinc-700 shrink-0">
+                            {/* capa 1: principal, capa 2: fallback; el navegador muestra la primera válida */}
+                            {!previewDesignOnly && (
+                              <>
+                                <img
+                                  src={bgPrimary || ''}
+                                  alt={slide.title}
+                                  className="absolute inset-0 w-full h-full object-cover"
+                                  onError={(e)=>{
+                                    const t = e.currentTarget as HTMLImageElement;
+                                    if (bgSecondary && t.src !== bgSecondary) { t.src = bgSecondary; return; }
+                                    if (bgFallback && t.src !== bgFallback) { t.src = bgFallback; return; }
+                                    else {
+                                      const ph = generatePlaceholderJpeg(previewMeta.topic, previewMeta.subjectName, slide.title, 280, 180);
+                                      if (ph) t.src = ph;
+                                    }
+                                  }}
+                                />
+                              </>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{slide.title}</div>
+                            <div className="text-gray-500 mt-1 dark:text-zinc-400">
+                              {slide.content.length} {translate('slidesPoints') || 'puntos'}
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -2402,8 +2571,11 @@ export default function SlidesPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setCurrentSlideIndex(Math.min(previewSlides.length - 1, currentSlideIndex + 1))}
-                  disabled={currentSlideIndex === previewSlides.length - 1}
+                  onClick={() => setCurrentSlideIndex(prev => {
+                    const total = (Array.isArray(previewSlides) ? previewSlides.length : 0) + 1;
+                    return Math.min(total - 1, (typeof prev === 'number' ? prev : currentSlideIndex) + 1);
+                  })}
+                  disabled={(() => { const total = (Array.isArray(previewSlides) ? previewSlides.length : 0) + 1; return currentSlideIndex === total - 1; })()}
                   className="text-gray-700 border-gray-300 hover:text-gray-800 hover:border-gray-400 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-gray-400 disabled:opacity-50 dark:text-zinc-200 dark:border-zinc-700 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
                 >
                   {translate('slidesNext') || 'Siguiente'} →
@@ -2417,7 +2589,7 @@ export default function SlidesPage() {
                       id: `preview_${Date.now()}`,
                       title: previewMeta.topic || translate('slidesUntitled') || 'Presentación',
                       createdAt: Date.now(),
-                      courseId: undefined,
+                      courseId: previewSelectedCourseId,
                       subjectId: undefined,
                       subjectName: previewMeta.subjectName,
                       topic: previewMeta.topic,
