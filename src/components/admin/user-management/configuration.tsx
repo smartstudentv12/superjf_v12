@@ -365,6 +365,53 @@ export default function Configuration() {
     return out;
   };
 
+  // ✅ Helper: recolectar presentaciones (slides) compartidas por profesor por usuario
+  // Estructura: { 'smart-student-slides-<username>': SlideItem[] (solo shared:true y con courseId/sectionId) }
+  const collectAllSharedSlidesByUser = () => {
+    const prefix = 'smart-student-slides-';
+    const out: Record<string, any[]> = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (key.startsWith(prefix)) {
+          try {
+            const arr = JSON.parse(localStorage.getItem(key) || '[]');
+            if (Array.isArray(arr)) {
+              const shared = arr.filter((it: any) => it && it.shared === true && it.courseId && it.sectionId);
+              if (shared.length > 0) out[key] = shared;
+            }
+          } catch {
+            // ignorar
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[EXPORT] No se pudieron recolectar presentaciones compartidas:', e);
+    }
+    return out;
+  };
+
+  // ✅ Helper: filtrar comunicaciones creadas por profesores y dirigidas a estudiantes/curso-sección
+  const collectTeacherCommunications = () => {
+    try {
+      const all = JSON.parse(localStorage.getItem('smart-student-communications') || '[]');
+      if (!Array.isArray(all)) return [] as any[];
+      const teachers = LocalStorageManager.getTeachers() || [];
+      const teacherIds = new Set((teachers || []).map((t: any) => t.id));
+      const teacherUsernames = new Set((teachers || []).map((t: any) => t.username));
+      const isTeacherSender = (c: any) => (
+        (c && (teacherIds.has(c.senderId) || teacherIds.has(c.sender))) ||
+        (c && (teacherUsernames.has(c.createdBy) || teacherUsernames.has(c.senderName)))
+      );
+      // Por diseño, las comunicaciones válidas son type 'course' o 'student'
+      return all.filter((c: any) => (c && (c.type === 'course' || c.type === 'student') && isTeacherSender(c)));
+    } catch (e) {
+      console.warn('[EXPORT] No se pudieron recolectar comunicaciones:', e);
+      return [] as any[];
+    }
+  };
+
   const exportSystemData = () => {
     try {
       console.log('🚀 [EXPORTACIÓN MEJORADA] Iniciando exportación con corrección de asignaciones...');
@@ -464,6 +511,10 @@ export default function Configuration() {
   // el formato de exportación avanzada bajo "smart-student-semesters" si el importador lo usa.
   semesters,
   'smart-student-semesters': semesters,
+        // ✅ NUEVO: Comunicaciones creadas por profesores dirigidas a estudiantes/curso-sección
+        communications: collectTeacherCommunications(),
+        // ✅ NUEVO: Presentaciones compartidas por profesor (solo shared, por usuario)
+        slidesByUser: collectAllSharedSlidesByUser(),
         // ✅ NUEVO: Incluir pruebas por profesor/usuario, historiales y notas de pruebas
   testsByUser: collectAllTestsByUser(),
   testReviews: collectAllTestReviews(),
@@ -471,7 +522,7 @@ export default function Configuration() {
         users: exportUsers,
         // ✅ METADATOS DE CORRECCIÓN DINÁMICA
         metadatos: {
-          version: '2.1.0',
+          version: '2.2.0',
           tipoExportacion: 'completa-con-asignaciones',
           fechaExportacion: new Date().toISOString(),
           includeAsignaciones: true,
@@ -480,10 +531,12 @@ export default function Configuration() {
           calendarYears,
           calendarConfigsCount: calendarYears.length,
           includeTests: true,
-          includeGrades: false
+          includeGrades: false,
+          includeCommunications: true,
+          includeSlidesByUser: true
         },
         exportDate: new Date().toISOString(),
-        version: '2.3' // Actualizado: se excluyen notas y se mantienen pruebas
+        version: '2.4' // Actualizado: se incluyen comunicaciones y presentaciones compartidas
       };
 
       const dataStr = JSON.stringify(data, null, 2);
@@ -613,6 +666,42 @@ export default function Configuration() {
       if (importedData.taskNotifications) localStorage.setItem('smart-student-task-notifications', JSON.stringify(importedData.taskNotifications));
       if (importedData.evaluations) localStorage.setItem('smart-student-evaluations', JSON.stringify(importedData.evaluations));
       if (importedData.attendance) localStorage.setItem('smart-student-attendance', JSON.stringify(importedData.attendance));
+
+      // ✅ NUEVO: Comunicaciones de profesores a estudiantes/curso-sección
+      if (Array.isArray(importedData.communications)) {
+        try {
+          localStorage.setItem('smart-student-communications', JSON.stringify(importedData.communications));
+        } catch (e) {
+          console.warn('No se pudieron restaurar las comunicaciones:', e);
+        }
+      }
+
+      // ✅ NUEVO: Presentaciones por usuario (solo compartidas)
+      if (importedData.slidesByUser && typeof importedData.slidesByUser === 'object') {
+        try {
+          Object.entries(importedData.slidesByUser as Record<string, any[]>).forEach(([key, arr]) => {
+            if (!key || !Array.isArray(arr)) return;
+            if (key.startsWith('smart-student-slides-')) {
+              // Mezclar con existentes (si los hay) preservando no compartidas del entorno destino
+              try {
+                const existingRaw = localStorage.getItem(key);
+                const existing = existingRaw ? JSON.parse(existingRaw) : [];
+                const merged = Array.isArray(existing)
+                  ? [
+                      ...existing, // mantiene borradores locales/no compartidos
+                      ...arr.filter((s: any) => s && s.shared === true && !existing.some((e: any) => e.id === s.id))
+                    ]
+                  : arr;
+                localStorage.setItem(key, JSON.stringify(merged));
+              } catch {
+                localStorage.setItem(key, JSON.stringify(arr));
+              }
+            }
+          });
+        } catch (e) {
+          console.warn('No se pudieron restaurar presentaciones por usuario:', e);
+        }
+      }
 
       // Pruebas y revisiones
       if (importedData.testsByUser && typeof importedData.testsByUser === 'object') {
@@ -929,6 +1018,7 @@ export default function Configuration() {
       // Clear additional data (nuevo)
       localStorage.removeItem('smart-student-administrators');
       localStorage.removeItem('smart-student-teacher-assignments');
+  localStorage.removeItem('smart-student-communications');
 
       // Also clear legacy data
       localStorage.removeItem('smart-student-users');
@@ -938,6 +1028,18 @@ export default function Configuration() {
   localStorage.removeItem('smart-student-evaluations');
   localStorage.removeItem('smart-student-evaluation-results');
   localStorage.removeItem('smart-student-attendance');
+
+      // ✅ NUEVO: Eliminar presentaciones por usuario (todas las claves smart-student-slides-*)
+      try {
+        const toRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('smart-student-slides-')) toRemove.push(k);
+        }
+        toRemove.forEach(k => localStorage.removeItem(k));
+      } catch (e) {
+        console.warn('No se pudieron limpiar presentaciones por usuario:', e);
+      }
 
       // ✅ NUEVO: Eliminar todas las configuraciones de calendario admin
       try {

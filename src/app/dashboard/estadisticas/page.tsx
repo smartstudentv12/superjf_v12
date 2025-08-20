@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { BarChart3, ClipboardList, FileCheck2, Users, Activity, TrendingUp, Clock, Download, ChevronDown } from 'lucide-react';
+import { BarChart3, ClipboardList, FileCheck2, Users, Activity, TrendingUp, Clock, Download, ChevronDown, GraduationCap, UserCheck, CheckCircle2 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { ensureDemoTeacherData } from '@/lib/demo/teacher-stats-demo';
@@ -23,6 +23,11 @@ function AttendanceTrendCard({
   teacherUsername: string;
   teacherCourses: Array<{ id: string; courseId: string; sectionId: string; label: string; level?: Level }>;
 }) {
+  const { translate } = useLanguage();
+  const t = (key: string, fallback?: string) => {
+    const v = translate(key);
+    return v === key ? (fallback ?? key) : v;
+  };
   const [course, setCourse] = useState<string | 'all'>('all');
   const [student, setStudent] = useState<string | 'all'>('all');
 
@@ -146,19 +151,19 @@ function AttendanceTrendCard({
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center justify-between">
-          <span>Asistencia en el tiempo</span>
+          <span>{t('attendanceOverTime', 'Asistencia en el tiempo')}</span>
         </CardTitle>
       </CardHeader>
       <CardContent>
         {/* Filtros locales */}
         <div className="flex flex-wrap gap-2 mb-3">
           <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground">Curso</span>
+            <span className="text-sm text-muted-foreground">{t('course','Curso')}</span>
             <div className="flex flex-wrap gap-2">
               <button
                 className={`text-xs px-2 py-1 rounded border ${course === 'all' ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
                 onClick={() => { setCourse('all'); setStudent('all'); }}
-              >Todos</button>
+              >{t('all', 'Todos')}</button>
               {teacherCourses.map(tc => (
                 <button
                   key={tc.id}
@@ -173,12 +178,12 @@ function AttendanceTrendCard({
           {/* Estudiante (si hay curso seleccionado) */}
           {course !== 'all' && (
             <div className="flex items-center gap-2">
-              <span className="text-sm text-muted-foreground">Estudiante</span>
+              <span className="text-sm text-muted-foreground">{t('student','Estudiante')}</span>
               <div className="flex flex-wrap gap-2">
                 <button
                   className={`text-xs px-2 py-1 rounded border ${student === 'all' ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
                   onClick={() => setStudent('all')}
-                >Todos</button>
+                >{t('all','Todos')}</button>
                 {assignedStudents.map((s: { username: string; displayName: string }) => (
                   <button
                     key={s.username}
@@ -195,7 +200,7 @@ function AttendanceTrendCard({
         {series.length > 0 ? (
           <TrendChart data={series} labels={labels} color={'#34D399'} height={200} />
         ) : (
-          <p className="text-sm text-muted-foreground">Sin datos</p>
+          <p className="text-sm text-muted-foreground">{t('noData','Sin datos')}</p>
         )}
       </CardContent>
     </Card>
@@ -206,9 +211,16 @@ function AttendanceTrendCard({
 type Period = '7d' | '30d' | '90d' | 'all';
 type Level = 'basica' | 'media';
 
+type Semester = 'all' | 'S1' | 'S2';
+
 type StatsFilters = {
+  // Filtros existentes
   courseSectionId?: string; // id compuesto courseId-sectionId
   level?: Level; // filtra por nivel del curso
+  // Nuevos filtros (admin)
+  courseId?: string;
+  sectionId?: string;
+  semester?: Exclude<Semester, 'all'>; // 'S1' | 'S2'
 };
 
 interface TimeWindow {
@@ -225,6 +237,146 @@ function getTimeWindow(period: Period): TimeWindow {
     case '90d': return { from: now() - days(90) };
     default: return {}; // all time
   }
+}
+
+// KPIs agregados para ADMIN: Estudiantes, Cursos, Profesores, Asistencia
+function useAdminKPIs(filters?: { level?: Level; courseId?: string; sectionId?: string; semester?: Exclude<Semester, 'all'> }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const onStorage = () => setTick(t => t + 1);
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const read = (key: string): any[] => { try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; } };
+
+  return useMemo(() => {
+    const users: any[] = read('smart-student-users');
+    const allCourses: any[] = [...read('smart-student-admin-courses'), ...read('smart-student-courses')];
+    const allSections: any[] = [...read('smart-student-admin-sections'), ...read('smart-student-sections')];
+    const studentAssignments: any[] = read('smart-student-student-assignments');
+    const teacherAssignments: any[] = read('smart-student-teacher-assignments');
+    const attendance: any[] = read('smart-student-attendance');
+
+    const levelByCourseId: Record<string, Level | undefined> = {};
+    allCourses.forEach((c: any) => { if (c?.id) levelByCourseId[String(c.id)] = c.level as Level | undefined; });
+
+    const matchSemester = (ts?: number) => {
+      if (!filters?.semester) return true;
+      if (!ts) return true;
+      const m = new Date(ts).getMonth() + 1;
+      return filters.semester === 'S1' ? m >= 1 && m <= 6 : m >= 7 && m <= 12;
+    };
+    const matchLevelCourse = (courseId?: string) => {
+      if (!filters?.level) return true;
+      if (!courseId) return false;
+      return levelByCourseId[String(courseId)] === filters.level;
+    };
+    const matchCourse = (courseId?: string) => {
+      if (filters?.courseId && String(courseId) !== String(filters.courseId)) return false;
+      return true;
+    };
+    const matchSection = (sectionId?: string) => {
+      if (filters?.sectionId && String(sectionId) !== String(filters.sectionId)) return false;
+      return true;
+    };
+
+    // Cursos (conteo)
+    let coursesCount = 0;
+    if (filters?.courseId) {
+      // Curso seleccionado explícitamente
+      coursesCount = 1;
+    } else {
+      const uniqueCourseIds = new Set<string>();
+      allCourses.forEach((c: any) => {
+        const id = String(c?.id);
+        if (!id) return;
+        if (filters?.level && (c?.level as Level | undefined) !== filters.level) return;
+        uniqueCourseIds.add(id);
+      });
+      coursesCount = uniqueCourseIds.size;
+    }
+
+    // Estudiantes (conteo por asignaciones si hay filtros por curso/sección/level; si no, total rol student)
+    let studentsCount = 0;
+    if (filters?.courseId || filters?.sectionId || filters?.level) {
+      const allowedCourseIds = new Set<string>();
+      allCourses.forEach((c: any) => {
+        if (!c?.id) return;
+        const okLevel = !filters?.level || (c?.level as Level | undefined) === filters.level;
+        const okCourse = !filters?.courseId || String(c.id) === String(filters.courseId);
+        if (okLevel && okCourse) allowedCourseIds.add(String(c.id));
+      });
+      const matchedStudents = new Set<string>();
+      studentAssignments.forEach((a: any) => {
+        const sid = String(a?.sectionId || a?.section || a?.sectionID || '');
+        const cid = String(a?.courseId || a?.course || a?.courseID || '');
+        // Si no viene courseId en asignación, derivarlo desde sección
+        const normCourseId = cid || (() => {
+          const sec = allSections.find((s: any) => String(s?.id || s?.sectionId) === sid);
+          return String(sec?.courseId || (sec?.course && (sec.course.id || sec.courseId)) || '');
+        })();
+        if (!normCourseId) return;
+        if (!allowedCourseIds.has(String(normCourseId))) return;
+        if (filters?.sectionId && sid !== String(filters.sectionId)) return;
+        const studentKey = String(a?.studentId || a?.studentUsername || '');
+        if (studentKey) matchedStudents.add(studentKey);
+      });
+      studentsCount = matchedStudents.size;
+    } else {
+      studentsCount = users.filter(u => u?.role === 'student').length;
+    }
+
+    // Profesores (filtrados por asignaciones si hay filtros)
+    let teachersCount = 0;
+    if (filters?.courseId || filters?.sectionId || filters?.level) {
+      const matchedTeachers = new Set<string>();
+      teacherAssignments.forEach((ta: any) => {
+        const cid = String(ta?.courseId || ta?.course || ta?.courseID || '');
+        const sid = String(ta?.sectionId || ta?.section || ta?.sectionID || '');
+        const teacherKey = String(ta?.teacherUsername || ta?.teacher || ta?.teacherId || '');
+        if (!teacherKey) return;
+        if (filters?.courseId && cid !== String(filters.courseId)) return;
+        if (filters?.sectionId && sid !== String(filters.sectionId)) return;
+        if (filters?.level && !matchLevelCourse(cid)) return;
+        matchedTeachers.add(teacherKey);
+      });
+      teachersCount = matchedTeachers.size;
+    } else {
+      teachersCount = users.filter(u => u?.role === 'teacher').length;
+    }
+
+    // Asistencia (% presente/total), con filtros
+    const parseCourseSection = (obj: any): { courseId?: string; sectionId?: string } => {
+      const cs = obj?.course || obj?.courseSectionId;
+      if (typeof cs === 'string' && cs.includes('-')) {
+        const parts = cs.split('-');
+        return { courseId: parts.slice(0, parts.length - 1).join('-'), sectionId: parts[parts.length - 1] };
+      }
+      return { courseId: String(obj?.courseId || obj?.course || ''), sectionId: String(obj?.sectionId || obj?.section || '') };
+    };
+    let present = 0, total = 0;
+    attendance.forEach((a: any) => {
+      const t = parseWhen(a);
+      if (!matchSemester(t)) return;
+      const { courseId, sectionId } = parseCourseSection(a);
+      if (filters?.level && !matchLevelCourse(courseId)) return;
+      if (!matchCourse(courseId)) return;
+      if (!matchSection(sectionId)) return;
+      total += 1;
+      if (a?.status === 'present') present += 1;
+    });
+    const attendancePct = total > 0 ? (present / total) * 100 : 0;
+
+    return {
+      studentsCount,
+      coursesCount,
+      teachersCount,
+      attendancePct,
+      _tick: tick,
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick, JSON.stringify(filters)]);
 }
 
 function parseWhen(x: any): number | undefined {
@@ -282,6 +434,13 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
     const inWindow = (x: any) => {
       const t = parseWhen(x);
       if (timeWindow.from && t) return t >= timeWindow.from;
+      // Filtro por semestre (S1: meses 1-6, S2: 7-12 del año actual)
+      if (filters?.semester && t) {
+        const d = new Date(t);
+        const m = d.getMonth() + 1; // 1..12
+        if (filters.semester === 'S1') return m >= 1 && m <= 6;
+        if (filters.semester === 'S2') return m >= 7 && m <= 12;
+      }
       return true;
     };
 
@@ -308,6 +467,17 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
       return undefined;
     };
 
+    const extractCourseId = (obj: any): string | undefined => {
+      const course = obj?.courseId || obj?.course?.id || obj?.course;
+      if (typeof course === 'string') return course;
+      return undefined;
+    };
+    const extractSectionId = (obj: any): string | undefined => {
+      const section = obj?.sectionId || obj?.section?.id || obj?.section;
+      if (typeof section === 'string') return section;
+      return undefined;
+    };
+
     const extractCourseLevel = (obj: any): Level | undefined => {
       const csId = extractCourseSectionId(obj);
       if (!csId) return undefined;
@@ -318,10 +488,18 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
 
     const matchFilters = (obj: any): boolean => {
       if (!filters) return true;
-      const { courseSectionId, level } = filters;
+      const { courseSectionId, level, courseId, sectionId } = filters;
       if (courseSectionId) {
         const csId = extractCourseSectionId(obj);
         if (csId !== courseSectionId) return false;
+      }
+      if (courseId) {
+        const cId = extractCourseId(obj) || extractCourseSectionId(obj)?.split('-').slice(0, -1).join('-');
+        if (cId !== courseId) return false;
+      }
+      if (sectionId) {
+        const sId = extractSectionId(obj) || extractCourseSectionId(obj)?.split('-').slice(-1)[0];
+        if (sId !== sectionId) return false;
       }
       if (level) {
         const lvl = extractCourseLevel(obj);
@@ -482,6 +660,9 @@ export default function TeacherStatisticsPage() {
   const [period, setPeriod] = useState<Period>('30d');
   const [selectedCourse, setSelectedCourse] = useState<string | 'all'>('all');
   const [selectedLevel, setSelectedLevel] = useState<'all' | Level>('all');
+  const [adminCourse, setAdminCourse] = useState<string | 'all'>('all');
+  const [adminSection, setAdminSection] = useState<string | 'all'>('all');
+  const [semester, setSemester] = useState<Semester>('all');
   const router = useRouter();
 
   // Generar datos demo si el entorno está vacío (solo cliente)
@@ -508,8 +689,12 @@ export default function TeacherStatisticsPage() {
     user?.username,
     period,
     {
-      courseSectionId: selectedCourse !== 'all' ? selectedCourse : undefined,
-      level: selectedLevel !== 'all' ? selectedLevel : undefined,
+  courseSectionId: selectedCourse !== 'all' ? selectedCourse : undefined,
+  level: selectedLevel !== 'all' ? selectedLevel : undefined,
+  // Filtros admin
+  courseId: adminCourse !== 'all' ? adminCourse : undefined,
+  sectionId: adminSection !== 'all' ? adminSection : undefined,
+  semester: semester !== 'all' ? semester : undefined,
     }
   );
 
@@ -561,7 +746,7 @@ export default function TeacherStatisticsPage() {
       const getLabel = (courseId?: string, sectionId?: string) => {
         const c = courses.find((x: any) => x && (x.id === courseId));
         const s = sections.find((x: any) => x && (x.id === sectionId || x.sectionId === sectionId));
-        const courseName = c?.fullName || c?.displayName || c?.longName || c?.label || c?.gradeName || c?.name || 'Curso';
+  const courseName = c?.fullName || c?.displayName || c?.longName || c?.label || c?.gradeName || c?.name || t('course','Curso');
         const sectionName = s?.fullName || s?.displayName || s?.longName || s?.label || s?.name || '';
         return `${courseName} ${sectionName}`.trim();
       };
@@ -578,11 +763,33 @@ export default function TeacherStatisticsPage() {
     } catch { return [] as Array<{ id: string; courseId: string; sectionId: string; label: string; level?: Level }>; }
   }, [user?.id, user?.username]);
 
+  // Datos para filtros admin (listado de cursos y secciones)
+  const adminCourses = useMemo(() => {
+    try {
+      const courses = [...JSON.parse(localStorage.getItem('smart-student-admin-courses') || '[]'), ...JSON.parse(localStorage.getItem('smart-student-courses') || '[]')];
+      return courses.filter((c: any) => c && c.id && c.name).map((c: any) => ({ id: String(c.id), label: c.fullName || c.displayName || c.longName || c.label || c.gradeName || c.name }));
+    } catch { return [] as Array<{ id: string; label: string }>; }
+  }, []);
+  const adminSections = useMemo(() => {
+    try {
+      const sections = [...JSON.parse(localStorage.getItem('smart-student-admin-sections') || '[]'), ...JSON.parse(localStorage.getItem('smart-student-sections') || '[]')];
+      return sections.filter((s: any) => s && s.id).map((s: any) => ({ id: String(s.id || s.sectionId), label: s.fullName || s.displayName || s.longName || s.label || s.name || String(s.id) }));
+    } catch { return [] as Array<{ id: string; label: string }>; }
+  }, []);
+
   const availableLevels = useMemo(() => {
     const lv = new Set<Level>();
     teacherCourses.forEach(tc => { if (tc.level === 'basica' || tc.level === 'media') lv.add(tc.level); });
     return Array.from(lv);
   }, [teacherCourses]);
+
+  // KPIs para admin (si no es admin, igual puede calcularse sin problema)
+  const adminKPIs = useAdminKPIs({
+    level: selectedLevel !== 'all' ? selectedLevel : undefined,
+    courseId: adminCourse !== 'all' ? adminCourse : undefined,
+    sectionId: adminSection !== 'all' ? adminSection : undefined,
+    semester: semester !== 'all' ? semester : undefined,
+  });
 
   const exportPDF = async () => {
     try {
@@ -628,7 +835,7 @@ export default function TeacherStatisticsPage() {
         const h = sliceCanvas.height * ratio;
         pdf.addImage(sliceData, 'PNG', (pageWidth - w) / 2, margin, w, h, undefined, 'FAST');
       }
-      pdf.save(`estadisticas-${new Date().toISOString().slice(0,10)}.pdf`);
+  pdf.save(`${t('statisticsExportPrefix','estadisticas')}-${new Date().toISOString().slice(0,10)}.pdf`);
     } catch (e) {
       console.error('[TeacherStatisticsPage] Error exportando PDF:', e);
     }
@@ -647,22 +854,182 @@ export default function TeacherStatisticsPage() {
             <p className="text-muted-foreground">{t('statisticsPageSub', 'Análisis y métricas de tu gestión como profesor')}</p>
           </div>
         </div>
-        <Button className="home-card-button-green w-auto flex items-center gap-2" onClick={exportPDF}>
-          <Download className="w-4 h-4" /> {t('download', 'Descargar')}
-        </Button>
+        <div className="flex items-center gap-2">
+          {user?.role === 'admin' && (
+            <div className="hidden md:flex items-center gap-1 bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 rounded px-2 py-1">
+              {(['7d','30d','90d','all'] as Period[]).map(p => (
+                <button
+                  key={p}
+                  onClick={() => setPeriod(p)}
+                  className={`text-[11px] px-2 py-0.5 rounded border ${period === p ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                  title={p === 'all' ? t('allTime', 'Todo') : p}
+                >
+                  {p === 'all' ? t('allTime', 'Todo') : p}
+                </button>
+              ))}
+            </div>
+          )}
+          <Button className="home-card-button-green w-auto flex items-center gap-2" onClick={exportPDF}>
+            <Download className="w-4 h-4" /> {t('download', 'Descargar')}
+          </Button>
+        </div>
       </div>
 
-      {/* Filtros: tarjetas cuadradas seleccionables */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3" data-section>
-        {/* Notas (placeholder por paridad visual) */}
-        <Card className="select-none">
-          <CardContent className="p-4 flex flex-col items-start gap-1">
-            <div className="text-sm text-muted-foreground">{t('grades', 'Notas')}</div>
-            <div className="text-lg font-semibold">—</div>
-          </CardContent>
-        </Card>
+      {/* Filtros ADMIN (compactos, color diferenciado) */}
+      {user?.role === 'admin' && (
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-2" data-section>
+          {/* Semestre */}
+          <Card className="p-0 border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20">
+            <CardContent className="p-3 flex flex-col items-start gap-2">
+              <div className="text-xs text-rose-900 dark:text-rose-300">{t('filterSemester','Semestre')}</div>
+              <div className="w-full flex flex-wrap gap-1.5">
+                {(['S1','S2'] as Semester[]).map(s => (
+                  <button
+                    key={s}
+                    className={`text-[11px] px-2 py-0.5 rounded border ${semester === s ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                    onClick={() => setSemester(semester === s ? 'all' : s)}
+                  >{s === 'S1' ? t('firstSemesterShort','1er') : t('secondSemesterShort','2do')}</button>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
 
-        {/* Cursos del profesor */}
+          {/* Nivel */}
+          <Card className="p-0 border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20">
+            <CardContent className="p-3 flex flex-col items-start gap-2">
+              <div className="text-xs text-rose-900 dark:text-rose-300">{t('levels','Niveles')}</div>
+              <div className="w-full flex flex-wrap gap-1.5">
+                {(['basica','media'] as Array<Level>).map(lv => (
+                  <button
+                    key={lv}
+                    className={`text-[11px] px-2 py-0.5 rounded border ${selectedLevel === lv ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                    onClick={() => {
+                      setSelectedLevel(selectedLevel === lv ? 'all' : lv);
+                      // Al cambiar nivel, reiniciar curso/sección admin
+                      setAdminCourse('all');
+                      setAdminSection('all');
+                    }}
+                  >{lv === 'basica' ? t('levelBasic','Básica') : t('levelHigh','Media')}</button>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Curso (aparece cuando Nivel != Todos) */}
+          {(selectedLevel !== 'all') && (
+            <Card className="p-0 border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20">
+              <CardContent className="p-3 flex flex-col items-start gap-2">
+                <div className="text-xs text-rose-900 dark:text-rose-300">{t('course','Curso')}</div>
+                <div className={`w-full ${selectedLevel === 'media' ? 'grid grid-rows-1 grid-flow-col auto-cols-max' : 'grid grid-rows-2 grid-flow-col auto-cols-max'} gap-1.5 overflow-x-auto`}>
+                  {adminCourses
+                    .filter(c => {
+                      try {
+                        const courses = [...JSON.parse(localStorage.getItem('smart-student-admin-courses') || '[]'), ...JSON.parse(localStorage.getItem('smart-student-courses') || '[]')];
+                        const ref = courses.find((x: any) => String(x?.id) === String(c.id));
+                        const lvl = ref?.level as Level | undefined;
+                        return lvl === selectedLevel; // selectedLevel ya es Level en este bloque
+                      } catch { return true; }
+                    })
+                    .map(c => (
+                      <button
+                        key={c.id}
+                        className={`text-[11px] px-2 py-0.5 rounded border truncate max-w-[9rem] ${adminCourse === c.id ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+      onClick={() => { adminCourse === c.id ? (setAdminCourse('all'), setAdminSection('all')) : (setAdminCourse(c.id), setAdminSection('all')); }}
+                        title={c.label}
+                      >{c.label}</button>
+                    ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Sección (aparece cuando Curso != Todos) */}
+          {(selectedLevel !== 'all' && adminCourse !== 'all') && (
+            <Card className="p-0 border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20">
+              <CardContent className="p-3 flex flex-col items-start gap-2">
+                <div className="text-xs text-rose-900 dark:text-rose-300">{t('filterSection','Sección')}</div>
+    <div className="w-full flex flex-wrap gap-1.5">
+                  {adminSections
+                    .filter(s => {
+                      try {
+                        const sections = [...JSON.parse(localStorage.getItem('smart-student-admin-sections') || '[]'), ...JSON.parse(localStorage.getItem('smart-student-sections') || '[]')];
+                        const courses = [...JSON.parse(localStorage.getItem('smart-student-admin-courses') || '[]'), ...JSON.parse(localStorage.getItem('smart-student-courses') || '[]')];
+                        const sec = sections.find((x: any) => String(x?.id || x?.sectionId) === String(s.id));
+                        const courseId = sec?.courseId || (sec?.course && (sec.course.id || sec.courseId));
+                        return String(courseId) === String(adminCourse);
+                      } catch { return true; }
+                    })
+                    .map(s => (
+                      <button
+                        key={s.id}
+                        className={`text-[11px] px-2 py-0.5 rounded border ${adminSection === s.id ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+      onClick={() => setAdminSection(adminSection === s.id ? 'all' : s.id)}
+                      >{(s.label || '').replace(/.*\bSecci[óo]n\s*/i, '') || s.label}</button>
+                    ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* KPIs ADMIN debajo de los filtros */}
+    {user?.role === 'admin' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-2" data-section>
+            <Card className="select-none">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  <Users className="w-6 h-6" />
+                </div>
+                <div>
+          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{adminKPIs.studentsCount}</div>
+                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('students','Estudiantes')}</div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="select-none">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  <GraduationCap className="w-6 h-6" />
+                </div>
+                <div>
+          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{adminKPIs.coursesCount}</div>
+                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('coursesLabel','Cursos')}</div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="select-none">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  <UserCheck className="w-6 h-6" />
+                </div>
+                <div>
+          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{adminKPIs.teachersCount}</div>
+                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('userManagementTeachers','Profesores')}</div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="select-none">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div>
+          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{`${adminKPIs.attendancePct.toFixed(2)}%`}</div>
+                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('cardAttendanceTitle','Asistencia')}</div>
+                </div>
+              </CardContent>
+            </Card>
+      </div>
+    )}
+
+  {/* Filtros generales (oculto completo para admin salvo período que ya está arriba) */}
+  {user?.role !== 'admin' && (
+  <div className="grid grid-cols-2 md:grid-cols-4 gap-3" data-section>
+        {/* Curso del profesor (solo no admin) */}
         <Card className="select-none">
           <CardContent className="p-4 flex flex-col items-start gap-2">
             <div className="text-sm text-muted-foreground">{t('course', 'Curso')}</div>
@@ -683,7 +1050,7 @@ export default function TeacherStatisticsPage() {
           </CardContent>
         </Card>
 
-        {/* Niveles (renombrado) */}
+        {/* Niveles (solo no admin; admin usa barra superior) */}
         <Card className="select-none">
           <CardContent className="p-4 flex flex-col items-start gap-2">
             <div className="text-sm text-muted-foreground">{t('levels', 'Niveles')}</div>
@@ -697,7 +1064,7 @@ export default function TeacherStatisticsPage() {
                   key={lv}
                   className={`text-xs px-2 py-1 rounded border ${selectedLevel === lv ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
                   onClick={() => setSelectedLevel(lv)}
-                >{lv === 'basica' ? 'Básica' : 'Media'}</button>
+                >{lv === 'basica' ? t('levelBasic','Básica') : t('levelHigh','Media')}</button>
               ))}
             </div>
           </CardContent>
@@ -723,6 +1090,10 @@ export default function TeacherStatisticsPage() {
           </CardContent>
         </Card>
       </div>
+  )}
+
+    {/* Se eliminó un bloque duplicado de filtros ADMIN para evitar textos duros en español.
+      Los filtros compactos superiores ya cubren Semestre/Curso/Sección con i18n. */}
 
       {/* Top KPIs (según imagen) */}
   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4" data-section>

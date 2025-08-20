@@ -1618,7 +1618,7 @@ export default function DashboardHomePage() {
             {renderTeacherCard(teacherCards.find(c => c.titleKey === 'cardAttendanceTitle'))}
             {/* Calificaciones para profesores: misma página que Admin, justo después de Asistencia */}
             {renderTeacherCard(teacherCards.find(c => c.titleKey === 'cardGradesTitle'))}
-            {renderTeacherCard(teacherCards.find(c => c.titleKey === 'cardStatisticsTitle'))}
+            {/* Oculto: tarjeta Estadísticas no se muestra para profesor */}
           </div>
         </>
       ) : (

@@ -227,11 +227,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   // Perfil actual para namespacing de sesión (por pestaña)
-  const [profile, setProfile] = useState<string>('default');
-  const router = useRouter();
-
-  // Helper: obtener perfil desde URL o sessionStorage (aislado por pestaña)
-  useEffect(() => {
+  // Se inicializa SINCRÓNICAMENTE para evitar escribir en 'default' y perder sesión al refrescar
+  const [profile, setProfile] = useState<string>(() => {
     const makeAutoProfile = () => {
       try {
         return 'tab-' + (crypto?.randomUUID?.().slice(0, 8) ?? Math.random().toString(36).slice(2, 10));
@@ -244,25 +241,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const params = new URLSearchParams(window.location.search);
       const fromUrl = params.get('profile')?.trim();
       const fromSession = sessionStorage.getItem('ss-active-profile') || undefined;
-      // Prioridad: URL > sessionStorage > perfil único por pestaña
       const resolvedRaw = (fromUrl || fromSession || makeAutoProfile());
       const resolved = String(resolvedRaw).toLowerCase();
-      setProfile(resolved);
-      sessionStorage.setItem('ss-active-profile', resolved);
-      // Si no venía desde URL, persistir en la URL sin romper historial
-      if (!fromUrl) {
-        try {
-          const url = new URL(window.location.href);
-          url.searchParams.set('profile', resolved);
-          window.history.replaceState(window.history.state, '', url.toString());
-        } catch {/* ignore */}
-      }
+      try { sessionStorage.setItem('ss-active-profile', resolved); } catch {}
+      return resolved;
     } catch {
       const auto = makeAutoProfile();
-      setProfile(auto);
       try { sessionStorage.setItem('ss-active-profile', auto); } catch {}
+      return auto;
     }
-  }, []);
+  });
+  const router = useRouter();
+
+  // Asegurar que la URL incluya el perfil actual sin romper el historial
+  useEffect(() => {
+    if (!profile) return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('profile') !== profile) {
+        url.searchParams.set('profile', profile);
+        window.history.replaceState(window.history.state, '', url.toString());
+      }
+    } catch { /* noop */ }
+  }, [profile]);
 
   // Helper de clave namespaced
   const sessionKey = (key: string) => `smart-student:${profile}:${key}`;
@@ -277,19 +278,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const origGet = Storage.prototype.getItem;
       const origSet = Storage.prototype.setItem;
       const origRem = Storage.prototype.removeItem;
-      const mapKey = (k: string) => {
-        if (k === 'smart-student-user') return sessionKey('user');
-        if (k === 'smart-student-auth') return sessionKey('auth');
-        return k;
-      };
+      const isLegacyKey = (k: string) => k === 'smart-student-user' || k === 'smart-student-auth';
+      const toNsKey = (k: string) => (k === 'smart-student-user' ? sessionKey('user') : sessionKey('auth'));
+
+      // GET: prioriza namespaced; si no existe, devuelve la clave legacy real
       Storage.prototype.getItem = function(this: Storage, key: string) {
-        try { return origGet.call(this, mapKey(String(key))); } catch { return origGet.call(this, key); }
+        try {
+          const k = String(key);
+          if (isLegacyKey(k)) {
+            const nsKey = toNsKey(k);
+            const nsVal = origGet.call(this, nsKey);
+            if (nsVal != null) return nsVal;
+            return origGet.call(this, k);
+          }
+          return origGet.call(this, k);
+        } catch { return origGet.call(this, key); }
       } as any;
+
+      // SET: escribe en ambas (namespaced + legacy) para máxima compatibilidad
       Storage.prototype.setItem = function(this: Storage, key: string, value: string) {
-        try { return origSet.call(this, mapKey(String(key)), value); } catch { return origSet.call(this, key, value); }
+        try {
+          const k = String(key);
+          if (isLegacyKey(k)) {
+            try { origSet.call(this, toNsKey(k), value); } catch {}
+            try { origSet.call(this, k, value); } catch {}
+            return;
+          }
+          return origSet.call(this, k, value);
+        } catch { return origSet.call(this, key, value); }
       } as any;
+
+      // REMOVE: elimina en ambas (namespaced + legacy)
       Storage.prototype.removeItem = function(this: Storage, key: string) {
-        try { return origRem.call(this, mapKey(String(key))); } catch { return origRem.call(this, key); }
+        try {
+          const k = String(key);
+          if (isLegacyKey(k)) {
+            try { origRem.call(this, toNsKey(k)); } catch {}
+            try { origRem.call(this, k); } catch {}
+            return;
+          }
+          return origRem.call(this, k);
+        } catch { return origRem.call(this, key); }
       } as any;
       (window as any)[sym] = profile;
     } catch {
@@ -463,8 +492,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     
     setIsAuthenticated(true);
     setUser(user);
-  localStorage.setItem(sessionKey('auth'), 'true');
-  localStorage.setItem(sessionKey('user'), JSON.stringify(user));
+    // Persistir en claves namespaced y legacy para evitar pérdida de sesión
+    try {
+      localStorage.setItem(sessionKey('auth'), 'true');
+      localStorage.setItem(sessionKey('user'), JSON.stringify(user));
+      // También legacy (el shim escribirá en ambas si está activo; esto es redundante pero seguro)
+      localStorage.setItem('smart-student-auth', 'true');
+      localStorage.setItem('smart-student-user', JSON.stringify(user));
+    } catch {}
     
     // Migrate global evaluation history to user-specific key if it exists
     try {
@@ -494,6 +529,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       localStorage.removeItem(sessionKey('auth'));
       localStorage.removeItem(sessionKey('user'));
+  // También limpiar legacy para coherencia
+  localStorage.removeItem('smart-student-auth');
+  localStorage.removeItem('smart-student-user');
     } catch {}
     // Mantener el perfil al ir a login
     router.push(`/login?profile=${encodeURIComponent(profile)}`);
