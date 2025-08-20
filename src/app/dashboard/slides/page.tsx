@@ -153,6 +153,11 @@ const resolveSecondaryUrlByIndex = (
 // Fallback estático aproximado por temática
 const resolveIllustrationStaticUrl = (topic?: string, subjectName?: string, slideTitle?: string) => {
   const txt = normalizeAscii(`${topic} ${subjectName} ${slideTitle}`);
+  // Astronomía / Sistema Solar / Espacio
+  if (/(astronom|sistema\s*solar|planeta|galax|espacio|universe|space|nasa)/.test(txt)) {
+    // Cielo estrellado / vía láctea
+    return 'https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?q=80&w=1200&auto=format&fit=crop';
+  }
   if (/(respir|pulmon|oxigen|alveol|bronq|diafragm|traquea)/.test(txt)) return 'https://images.unsplash.com/photo-1588613259305-59989a937b23?q=80&w=1200&auto=format&fit=crop';
   if (/(circulator|corazon|cardio|sangre|arterias|venas)/.test(txt)) return 'https://images.unsplash.com/photo-1530023367847-a683933f417e?q=80&w=1200&auto=format&fit=crop';
   if (/(mate|algebra|geometr|aritm|calculo|funcion|probabil|estat)/.test(txt)) return 'https://images.unsplash.com/photo-1516321497487-e288fb19713f?q=80&w=1200&auto=format&fit=crop';
@@ -160,7 +165,14 @@ const resolveIllustrationStaticUrl = (topic?: string, subjectName?: string, slid
   if (/(lengua|literat|comunicaci|lectura|escritura|idioma|gramatica)/.test(txt)) return 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop';
   if (/(tecnolog|comput|program|informat|robot|ia|inteligencia)/.test(txt)) return 'https://images.unsplash.com/photo-1518779578993-ec3579fee39f?q=80&w=1200&auto=format&fit=crop';
   if (/(geograf|mapa|planeta|tierra|geolog|clima)/.test(txt)) return 'https://images.unsplash.com/photo-1502920917128-1aa500764cbd?q=80&w=1200&auto=format&fit=crop';
-  return 'https://images.unsplash.com/photo-1509062522246-3755977927d7?q=80&w=1200&auto=format&fit=crop';
+  // Fallback genérico educativo (libros/escritura) en lugar de una casa aleatoria
+  return 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop';
+};
+
+// Heurística simple para temas de astronomía (usado para priorizar portada curada)
+const isAstronomy = (topic?: string, subjectName?: string, slideTitle?: string) => {
+  const txt = normalizeAscii(`${topic} ${subjectName} ${slideTitle}`);
+  return /(astronom|sistema\s*solar|planeta|galax|espacio|universe|space|nasa)/.test(txt);
 };
 
 // Placeholder local en JPG para miniaturas
@@ -743,16 +755,28 @@ export default function SlidesPage() {
           let bgTitle: string | null = null;
           try {
             if (isPreviewExport) {
-              const coverUrl = (Array.isArray(previewBgPool) && previewBgPool[0])
-                ? previewBgPool[0]
-                : resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
+              const coverUrl = (() => {
+                if (isAstronomy(it.topic, it.subjectName, title)) {
+                  // Priorizar una portada curada de astronomía
+                  return resolveIllustrationStaticUrl(it.topic, it.subjectName, title);
+                }
+                return (Array.isArray(previewBgPool) && previewBgPool[0])
+                  ? previewBgPool[0]
+                  : resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
+              })();
               const data = await toDataUrl(coverUrl);
               if (data) bgTitle = data;
             }
             if (!bgTitle) {
               // Fallback a la lógica previa (puede variar si no exportamos desde preview)
               const preResolvedCover = (Array.isArray(previewBgPool) && previewBgPool[0]) ? previewBgPool[0] : null;
-              bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || ''], preResolvedCover as any);
+              // Si es astronomía, priorizar estático temático primero
+              if (isAstronomy(it.topic, it.subjectName, title)) {
+                bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || ''], resolveIllustrationStaticUrl(it.topic, it.subjectName, title));
+              }
+              if (!bgTitle) {
+                bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || ''], preResolvedCover as any);
+              }
             }
             if (bgTitle) {
               const asData = toPptxData(bgTitle);
@@ -823,6 +847,7 @@ export default function SlidesPage() {
             slide0.addText(subjectText, {
         x, y: 4.2, w, h: 0.6,
         fontSize: 28, bold: true, color: titleColor, align,
+              shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
               animation: { type: 'fadeIn', duration: 1.0, delay: 0.6 } as any
             } as any);
           }
@@ -1637,8 +1662,8 @@ export default function SlidesPage() {
       }
       const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
       const used = new Set<string>();
-      const chosen: string[] = [];
-      const thumbs: string[] = [];
+  const chosen: string[] = [];
+  const thumbs: string[] = [];
       for (let idx = 0; idx < previewSlides.length; idx++) {
         const s = previewSlides[idx];
         const candidates = [
@@ -1650,24 +1675,17 @@ export default function SlidesPage() {
           toDirectUrl(resolveSecondaryUrlByIndex(idx + 2002, previewMeta.topic, previewMeta.subjectName, s.content)),
           toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, s.title)),
         ].filter(Boolean) as string[];
-        let pick = candidates.find((u) => u && !used.has(u));
+  let pick = candidates.find((u) => u && !used.has(u));
         if (!pick) pick = candidates[0] || '';
         chosen[idx] = pick || '';
         if (pick) used.add(pick);
 
-        // Miniatura distinta al fondo
-        const thumbCandidates = [
-          toDirectUrl(resolveSecondaryUrlByIndex(idx + 1001, previewMeta.topic, previewMeta.subjectName, s.content)),
-          pool[idx + 2] ? toDirectUrl(pool[idx + 2]) : undefined,
-          toDirectUrl(resolveIllustrationUrlByIndex(idx + 2002, previewMeta.topic, previewMeta.subjectName, s.title, s.content)),
-          toDirectUrl(resolveSecondaryUrlByIndex(idx + 3003, previewMeta.topic, previewMeta.subjectName, s.content)),
-          toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, s.title)),
-        ].filter(Boolean) as string[];
-        const thumbPick = thumbCandidates.find(u => u && u !== pick) || thumbCandidates[0] || '';
-        thumbs[idx] = thumbPick || '';
+  // Miniatura igual al fondo elegido para garantizar coincidencia visual
+  const thumbPick = pick;
+  thumbs[idx] = thumbPick || '';
       }
       setPreviewBgChosen(chosen);
-      // Persistir thumbUrl en previewSlides para que el exportador PPTX lo use, evitando actualizaciones redundantes
+  // Persistir thumbUrl en previewSlides igual al fondo elegido para mantener consistencia también en exportación
       try {
         const needUpdate = Array.isArray(previewSlides) && previewSlides.some((sl, i) => {
           const nextThumb = thumbs[i] || sl.thumbUrl || '';
@@ -2346,7 +2364,11 @@ export default function SlidesPage() {
                       style={{
                         backgroundImage: previewDesignOnly ? 'none' : (() => {
                           if (isCover) {
-                            const primary = pool[0] ? toDirectUrl(pool[0]) : toDirectUrl(resolveIllustrationUrlByIndex(0, previewMeta.topic, previewMeta.subjectName, previewMeta.topic, [previewMeta.topic || '', previewMeta.subjectName || '']));
+                            // Priorizar portada curada para astronomía
+                            const curated = isAstronomy(previewMeta.topic, previewMeta.subjectName, previewMeta.topic)
+                              ? toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic))
+                              : '';
+                            const primary = curated || (pool[0] ? toDirectUrl(pool[0]) : toDirectUrl(resolveIllustrationUrlByIndex(0, previewMeta.topic, previewMeta.subjectName, previewMeta.topic, [previewMeta.topic || '', previewMeta.subjectName || ''])));
                             const fallback = toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic));
                             return `url("${primary}") , url("${fallback}")`;
                           }
@@ -2399,7 +2421,7 @@ export default function SlidesPage() {
                           )}
                         </>
                       )}
-                      <div className="relative p-6">
+                      <div className="p-6 h-full">
                         {isCover ? (
                           <>
                             {previewTheme === 'elegant' && (
@@ -2483,7 +2505,11 @@ export default function SlidesPage() {
                           <img
                             src={(() => {
                               const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
-                              const primary = (pool[0] ? toDirectUrl(pool[0]) : toDirectUrl(resolveIllustrationUrlByIndex(0, previewMeta.topic, previewMeta.subjectName, previewMeta.topic, [previewMeta.topic || '', previewMeta.subjectName || ''])));
+                              // Aplicar misma priorización que el fondo grande: si es astronomía, usar curada
+                              const curated = isAstronomy(previewMeta.topic, previewMeta.subjectName, previewMeta.topic)
+                                ? toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic))
+                                : '';
+                              const primary = curated || (pool[0] ? toDirectUrl(pool[0]) : toDirectUrl(resolveIllustrationUrlByIndex(0, previewMeta.topic, previewMeta.subjectName, previewMeta.topic, [previewMeta.topic || '', previewMeta.subjectName || ''])));
                               return primary || '';
                             })()}
                             alt="Portada"
@@ -2495,17 +2521,50 @@ export default function SlidesPage() {
                             }}
                           />
                         )}
+                        {/* Overlay con textos clave de la portada */}
+                        {!previewDesignOnly && (
+                          <div className="pointer-events-none absolute inset-0">
+                            <div className="absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-black/70 to-transparent" />
+                            <div className="absolute inset-x-0 bottom-0 p-0.5">
+                              {!!previewMeta?.topic && (
+                                <div className="text-[8px] leading-[9px] text-white font-medium truncate">{previewMeta.topic}</div>
+                              )}
+                              <div className="text-[7px] leading-[8px] text-white/90 truncate">
+                                {`${resolveCourseLabel(previewSelectedCourseId) || ''}${previewMeta?.subjectName ? ` • ${previewMeta.subjectName}` : ''}`}
+                              </div>
+                              <div className="text-[7px] leading-[8px] text-white/80 truncate">
+                                {(language === 'en' ? 'Teacher' : 'Prof')}: {user?.displayName || user?.username || ''}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
                       <div className="min-w-0">
                         <div className="font-medium truncate">Portada</div>
-                        <div className="text-gray-500 mt-1 dark:text-zinc-400">{resolveCourseLabel(previewSelectedCourseId)}</div>
+                        <div className="mt-1 text-[11px] leading-tight text-gray-600 dark:text-zinc-300 space-y-0.5">
+                          {!!(previewMeta?.topic) && (
+                            <div className="truncate">{previewMeta.topic}</div>
+                          )}
+                          {!!(resolveCourseLabel(previewSelectedCourseId)) && (
+                            <div className="truncate">{resolveCourseLabel(previewSelectedCourseId)}</div>
+                          )}
+                          {!!(previewMeta?.subjectName) && (
+                            <div className="truncate">{previewMeta.subjectName}</div>
+                          )}
+                          <div className="truncate">
+                            {(language === 'en' ? 'Teacher' : 'Profesor')}: {user?.displayName || user?.username || ''}
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </button>
                   {previewSlides.map((slide, idx) => {
                     const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
-                    // Miniatura: usa misma lógica que el fondo → imageUrl (IA) → pool → primaria por índice
-                    const bgPrimary = toDirectUrl(slide.imageUrl) || toDirectUrl(pool[idx + 1]) || toDirectUrl(resolveIllustrationUrlByIndex(idx + 1, previewMeta.topic, previewMeta.subjectName, slide.title, slide.content));
+                    // Alinear miniatura con el fondo real de la vista previa: usar elegido o resuelto
+                    const chosenBg = (Array.isArray(previewBgChosen) && previewBgChosen[idx])
+                      ? toDirectUrl(previewBgChosen[idx])
+                      : (toDirectUrl(slide.imageUrl) || (pool[idx + 1] ? toDirectUrl(pool[idx + 1]) : toDirectUrl(resolveIllustrationUrlByIndex(idx + 1, previewMeta.topic, previewMeta.subjectName, slide.title, slide.content))));
+                    const bgPrimary = chosenBg;
                     const bgSecondary = toDirectUrl(resolveSecondaryUrlByIndex(idx + 1, previewMeta.topic, previewMeta.subjectName, slide.content));
                     const bgFallback = toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, slide.title));
                     return (
