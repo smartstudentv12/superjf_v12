@@ -13,58 +13,277 @@ import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { ensureDemoTeacherData } from '@/lib/demo/teacher-stats-demo';
 import TrendChart from '@/components/charts/TrendChart';
-// Componente: Gráfico temporal de asistencia con filtros por curso y estudiante
-function AttendanceTrendCard({
-  period,
-  teacherUsername,
-  teacherCourses,
-}: {
-  period: Period;
-  teacherUsername: string;
-  teacherCourses: Array<{ id: string; courseId: string; sectionId: string; label: string; level?: Level }>;
+
+// Componente: Gráfico de comparación de cursos en líneas
+function CourseComparisonChart({ 
+  data, 
+  filters 
+}: { 
+  data: any[]; 
+  filters: any 
 }) {
   const { translate } = useLanguage();
   const t = (key: string, fallback?: string) => {
     const v = translate(key);
     return v === key ? (fallback ?? key) : v;
   };
-  const [course, setCourse] = useState<string | 'all'>('all');
-  const [student, setStudent] = useState<string | 'all'>('all');
 
-  // Rango de fechas
+  const [comparisonType, setComparisonType] = useState<'notas' | 'asistencia'>('notas');
+
+  // Preparar datos para el gráfico de líneas
+  const chartData = useMemo(() => {
+    if (data.length === 0) return { series: [], labels: [] };
+
+    const labels = data.map(d => d.label);
+    let series = [];
+
+    if (comparisonType === 'notas') {
+      series = data.map(d => d.avg20 || 0);
+    } else {
+      // Para asistencia, usar el valor attendance si existe
+      series = data.map(d => (d.attendance || 85) / 5); // Convertir porcentaje a escala 0-20
+    }
+
+    return { series, labels };
+  }, [data, comparisonType]);
+
+  // Generar múltiples líneas para mejor visualización
+  const multiLineData = useMemo(() => {
+    if (chartData.series.length === 0) return [];
+    
+    // Crear puntos para cada curso/sección
+    const points = chartData.labels.map((label, idx) => ({
+      x: idx,
+      y: chartData.series[idx],
+      label: label
+    }));
+
+    return points;
+  }, [chartData]);
+
+  const maxValue = Math.max(20, ...chartData.series);
+  const colors = ['#60A5FA', '#F59E0B', '#10B981', '#F97316', '#8B5CF6', '#EC4899'];
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center justify-between">
+          <span>{t('courseComparison', 'Comparación de Cursos')}</span>
+          <div className="flex items-center gap-2">
+            <select 
+              value={comparisonType}
+              onChange={(e) => setComparisonType(e.target.value as 'notas' | 'asistencia')}
+              className="text-xs border rounded px-2 py-1 bg-background"
+            >
+              <option value="notas">Notas</option>
+              <option value="asistencia">Asistencia</option>
+            </select>
+          </div>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {data.length > 0 ? (
+          <div className="h-56 relative">
+            {/* Fondo del gráfico */}
+            <div className="absolute inset-0 border border-border/20 rounded">
+              {/* Líneas de referencia horizontales */}
+              {[0, 25, 50, 75, 100].map(pct => (
+                <div 
+                  key={pct}
+                  className="absolute w-full border-t border-border/10"
+                  style={{ bottom: `${pct}%` }}
+                />
+              ))}
+            </div>
+
+            {/* Gráfico de líneas */}
+            <svg className="w-full h-full relative z-10" viewBox="0 0 400 200">
+              {/* Línea conectando todos los puntos */}
+              <path
+                d={`M ${multiLineData.map((point, idx) => {
+                  const x = (idx / (multiLineData.length - 1 || 1)) * 360 + 20;
+                  const y = 180 - ((point.y / maxValue) * 160);
+                  return `${idx === 0 ? 'M' : 'L'} ${x} ${y}`;
+                }).join(' ')}`}
+                fill="none"
+                stroke={colors[0]}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+
+              {/* Puntos en cada posición */}
+              {multiLineData.map((point, idx) => {
+                const x = (idx / (multiLineData.length - 1 || 1)) * 360 + 20;
+                const y = 180 - ((point.y / maxValue) * 160);
+                const color = colors[idx % colors.length];
+                
+                return (
+                  <g key={idx}>
+                    <circle
+                      cx={x}
+                      cy={y}
+                      r="6"
+                      fill={color}
+                      stroke="white"
+                      strokeWidth="2"
+                      className="cursor-pointer hover:r-8 transition-all"
+                    />
+                    {/* Tooltip en hover */}
+                    <title>
+                      {point.label}: {comparisonType === 'notas' 
+                        ? `${point.y.toFixed(1)}/20 (${Math.round((point.y/20)*100)}%)`
+                        : `${Math.round(point.y * 5)}%`
+                      }
+                    </title>
+                  </g>
+                );
+              })}
+            </svg>
+
+            {/* Etiquetas del eje Y */}
+            <div className="absolute left-0 top-0 h-full flex flex-col justify-between py-2 text-xs text-muted-foreground">
+              {comparisonType === 'notas' ? (
+                <>
+                  <span>20</span>
+                  <span>15</span>
+                  <span>10</span>
+                  <span>5</span>
+                  <span>0</span>
+                </>
+              ) : (
+                <>
+                  <span>100%</span>
+                  <span>75%</span>
+                  <span>50%</span>
+                  <span>25%</span>
+                  <span>0%</span>
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground h-56 flex items-center justify-center">
+            {t('noData', 'Sin datos')}
+          </p>
+        )}
+
+        {/* Leyenda */}
+        {data.length > 0 && (
+          <div className="mt-4 flex flex-wrap gap-3 justify-center">
+            {data.map((item, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                <div 
+                  className="w-3 h-3 rounded-full" 
+                  style={{ backgroundColor: colors[idx % colors.length] }}
+                />
+                <span className="text-xs text-muted-foreground">{item.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// Componente: Gráfico temporal de asistencia alineado al Calendario (sin filtros locales)
+function AttendanceTrendCard({
+  period,
+  teacherUsername,
+  filters,
+  titleSummary,
+}: {
+  period: Period;
+  teacherUsername: string;
+  filters: { semester?: Exclude<Semester,'all'>; courseId?: string; sectionId?: string; level?: Level };
+  titleSummary?: string;
+}) {
+  const { translate, language } = useLanguage();
+  const t = (key: string, fallback?: string) => {
+    const v = translate(key);
+    return v === key ? (fallback ?? key) : v;
+  };
+  // Rango de fechas (por semestre si está definido; si no, período)
   const timeWindow = getTimeWindow(period);
-  const fromTs = timeWindow.from ?? (Date.now() - days(30));
-  const toTs = Date.now();
-
-  // Estudiantes asignados a la sección seleccionada (si aplica)
-  const assignedStudents = useMemo(() => {
+  const [fromTs, toTs] = useMemo(() => {
+    // Leer semestres definidos en Calendario (smart-student-semesters)
+    const parseYmd = (s?: string): number | undefined => {
+      if (!s) return undefined;
+      const [Y,M,D] = s.split('-').map(Number);
+      if (!Y || !M || !D) return undefined;
+      return new Date(Y, (M||1)-1, D||1).getTime();
+    };
     try {
-      if (course === 'all') return [] as Array<{ username: string; displayName: string }>; 
-      const sectionId = course.split('-').slice(-1)[0];
-      const users = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
-      const assignments = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
-      const ids = assignments.filter((a: any) => a.sectionId === sectionId).map((a: any) => a.studentId || a.studentUsername);
-      const mapped = users
-        .filter((u: any) => u.role === 'student' && (ids.includes(u.id) || ids.includes(u.username)))
-        .map((u: any) => ({ username: u.username || u.id, displayName: u.displayName || u.name || u.username }));
-      // Orden alfabético
-  mapped.sort((a: { username: string; displayName: string }, b: { username: string; displayName: string }) => (a.displayName || '').localeCompare(b.displayName || ''));
-      return mapped;
-    } catch { return []; }
-  }, [course]);
+      if (filters?.semester) {
+        const raw = localStorage.getItem('smart-student-semesters');
+        if (raw) {
+          const sem = JSON.parse(raw);
+          const sel = filters.semester === 'S1' ? sem?.first : sem?.second;
+          const f = parseYmd(sel?.start);
+          const t2 = parseYmd(sel?.end);
+          if (typeof f === 'number' && typeof t2 === 'number') return [f, Math.min(t2, Date.now())] as [number, number];
+        }
+      }
+    } catch {}
+    const f = timeWindow.from ?? (Date.now() - days(30));
+    return [f, Date.now()] as [number, number];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, JSON.stringify(filters)]);
 
-  // Serie temporal: porcentaje de presencia por día (0-100)
+  // Configuración de calendario por año
+  type VacationRange = { start?: string; end?: string };
+  type CalendarYearConfig = { showWeekends: boolean; summer: VacationRange; winter: VacationRange; holidays: string[] };
+  const getCalCfg = (year: number): CalendarYearConfig => {
+    const def: CalendarYearConfig = { showWeekends: true, summer: {}, winter: {}, holidays: [] };
+    try {
+      const raw = localStorage.getItem(`admin-calendar-${year}`);
+      if (!raw) return def;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return { ...def, ...parsed } as CalendarYearConfig;
+      return def;
+    } catch { return def; }
+  };
+  const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  const inRangeLocal = (date: Date, range?: VacationRange) => {
+    if (!range?.start || !range?.end) return false;
+    const parseYmdLocal = (ymd: string) => {
+      const [y,m,d] = ymd.split('-').map(Number);
+      return new Date(y, (m||1)-1, d||1);
+    };
+    const t = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const a = parseYmdLocal(range.start).getTime();
+    const b = parseYmdLocal(range.end).getTime();
+    const [min,max] = a<=b ? [a,b] : [b,a];
+    return t>=min && t<=max;
+  };
+
+  // Días válidos según Calendario: hábiles (L-V) excluyendo vacaciones/feriados
+  const validDays: Date[] = useMemo(() => {
+    const out: Date[] = [];
+    const d = new Date(fromTs);
+    d.setHours(0,0,0,0);
+    const end = new Date(toTs);
+    end.setHours(0,0,0,0);
+    while (d <= end) {
+      const cfg = getCalCfg(d.getFullYear());
+      const dow = d.getDay();
+      const weekday = dow>=1 && dow<=5; // L-V
+      const holiday = cfg.holidays.includes(keyOf(d));
+      const summer = inRangeLocal(d, cfg.summer);
+      const winter = inRangeLocal(d, cfg.winter);
+      if (weekday && !holiday && !summer && !winter) out.push(new Date(d));
+      d.setDate(d.getDate()+1);
+    }
+    return out;
+  }, [fromTs, toTs]);
+
+  // Serie temporal: porcentaje de presencia por día (0-100) SOLO en días válidos del Calendario
   const { series, labels } = useMemo(() => {
     try {
       const att = JSON.parse(localStorage.getItem('smart-student-attendance') || '[]');
       const dayMs = days(1);
-      const buckets: { from: number; to: number }[] = [];
-      let ptr = fromTs - (fromTs % dayMs); // alineado a medianoche local aproximada
-      const end = toTs;
-      while (ptr <= end) {
-        buckets.push({ from: ptr, to: ptr + dayMs });
-        ptr += dayMs;
-      }
+      const buckets: { from: number; to: number; date: Date }[] = validDays.map(d => ({ from: d.getTime(), to: d.getTime()+dayMs, date: d }));
 
       const isInBucket = (ts: number, b: { from: number; to: number }) => ts >= b.from && ts < b.to;
       const parseDateAny = (s: any): number => {
@@ -87,20 +306,18 @@ function AttendanceTrendCard({
       };
 
       const filtered = (att as any[]).filter(a => {
-        // Filtrar por profesor si existe el campo (respetando asistencia unificada)
-        if (teacherUsername && a.teacherUsername && a.teacherUsername !== teacherUsername) {
-          // mantener: la asistencia es única, pero si se guardó teacherUsername distinto, no contamos en stats del profesor
-          return false;
-        }
-        // Filtro por curso (course es id compuesto courseId-sectionId)
-        if (course !== 'all' && a.course !== course) return false;
-        // Filtro por estudiante
-        if (student !== 'all' && a.studentUsername !== student) return false;
-        // Filtro por tiempo
+        // Profesor (si viene en registro)
+        if (teacherUsername && a.teacherUsername && a.teacherUsername !== teacherUsername) return false;
+        // Curso / Sección desde filtros superiores
+        const cs = a.course || a.courseSectionId;
+        const cid = String(a.courseId || (typeof cs === 'string' ? cs.split('-').slice(0,-1).join('-') : ''));
+        const sid = String(a.sectionId || (typeof cs === 'string' ? cs.split('-').slice(-1)[0] : ''));
+        if (filters?.courseId && cid !== String(filters.courseId)) return false;
+        if (filters?.sectionId && sid !== String(filters.sectionId)) return false;
+        // Tiempo dentro del rango seleccionado (fromTs..toTs)
         const t = a.timestamp ? (typeof a.timestamp === 'number' ? a.timestamp : Date.parse(a.timestamp)) : parseDateAny(a.date);
         if (Number.isNaN(t)) return false;
-        if (timeWindow.from && t < timeWindow.from) return false;
-        return t <= toTs;
+        return t >= fromTs && t <= toTs;
       });
 
       const seriesVals: number[] = [];
@@ -122,7 +339,7 @@ function AttendanceTrendCard({
       // Fallback demo: si no hay datos o todos 0, generar histórico aleatorio estable
       const hasSignal = seriesVals.some(v => v > 0);
       if (!hasSignal) {
-        const seed = (teacherUsername || 'demo') + '|' + String(fromTs) + '|' + String(toTs) + '|' + String(course) + '|' + String(student);
+  const seed = (teacherUsername || 'demo') + '|' + String(fromTs) + '|' + String(toTs) + '|' + JSON.stringify(filters || {});
         let h = 2166136261;
         for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h += (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24); }
         const rnd = () => {
@@ -145,63 +362,66 @@ function AttendanceTrendCard({
     } catch {
       return { series: [], labels: [] };
     }
-  }, [period, course, student, teacherUsername, fromTs, toTs]);
+  }, [period, teacherUsername, fromTs, toTs, JSON.stringify(filters), validDays.length]);
+
+  // Meses visibles en el rango (para footer)
+  const monthNamesES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+  const monthNamesEN = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const monthsShown = useMemo(() => {
+    // Contar días válidos por mes dentro del rango
+    const counts: Record<string, number> = {};
+    validDays.forEach(d => {
+      const key = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    const keys = Object.keys(counts).sort();
+    const total = validDays.length || 1;
+    const names = language === 'en' ? monthNamesEN : monthNamesES;
+    const segments = keys.map(key => {
+      const [y,m] = key.split('-').map(Number);
+      const widthPct = (counts[key] / total) * 100;
+      return { key, label: `${names[(m||1)-1]} ${y}`, widthPct };
+    });
+    // Posición del día actual dentro del rango (si aplica)
+    let todayPct: number | undefined;
+    if (validDays.length > 0) {
+      const today = new Date(); today.setHours(0,0,0,0);
+      const idx = validDays.findIndex(d => d.getTime() === today.getTime());
+      const pos = idx >= 0 ? idx : -1;
+      if (pos >= 0 && total > 1) todayPct = (pos / (total - 1)) * 100;
+    }
+    return { segments, todayPct };
+  }, [validDays, language]);
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center justify-between">
-          <span>{t('attendanceOverTime', 'Asistencia en el tiempo')}</span>
+          <span>
+            {`Asistencia - ${titleSummary || t('attendanceOverTime','Asistencia en el tiempo')}`}
+          </span>
         </CardTitle>
       </CardHeader>
       <CardContent>
-        {/* Filtros locales */}
-        <div className="flex flex-wrap gap-2 mb-3">
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground">{t('course','Curso')}</span>
-            <div className="flex flex-wrap gap-2">
-              <button
-                className={`text-xs px-2 py-1 rounded border ${course === 'all' ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
-                onClick={() => { setCourse('all'); setStudent('all'); }}
-              >{t('all', 'Todos')}</button>
-              {teacherCourses.map(tc => (
-                <button
-                  key={tc.id}
-                  className={`text-xs px-2 py-1 rounded border truncate max-w-[10rem] ${course === tc.id ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
-                  onClick={() => { setCourse(tc.id); setStudent('all'); }}
-                  title={tc.label}
-                >{tc.label}</button>
-              ))}
-            </div>
-          </div>
-
-          {/* Estudiante (si hay curso seleccionado) */}
-          {course !== 'all' && (
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-muted-foreground">{t('student','Estudiante')}</span>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  className={`text-xs px-2 py-1 rounded border ${student === 'all' ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
-                  onClick={() => setStudent('all')}
-                >{t('all','Todos')}</button>
-                {assignedStudents.map((s: { username: string; displayName: string }) => (
-                  <button
-                    key={s.username}
-                    className={`text-xs px-2 py-1 rounded border truncate max-w-[10rem] ${student === s.username ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
-                    onClick={() => setStudent(s.username)}
-                    title={s.displayName}
-                  >{s.displayName}</button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
         {series.length > 0 ? (
           <TrendChart data={series} labels={labels} color={'#34D399'} height={200} />
         ) : (
           <p className="text-sm text-muted-foreground">{t('noData','Sin datos')}</p>
         )}
+        {/* Meses mostrados (pie) alineados al eje X del gráfico */}
+        <div className="mt-3 relative select-none">
+          {/* Marcador del día actual, si cae dentro del rango */}
+          {typeof monthsShown.todayPct === 'number' && (
+            <div className="absolute top-0 bottom-0 w-px bg-emerald-400/70" style={{ left: `${monthsShown.todayPct}%` }} />
+          )}
+          <div className="flex text-[11px] text-muted-foreground">
+            {monthsShown.segments.map(seg => (
+              <div key={seg.key} style={{ width: `${seg.widthPct}%` }} className="border-r border-zinc-300 dark:border-zinc-700 text-center px-1">
+                <span>{seg.label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
       </CardContent>
     </Card>
   );
@@ -599,10 +819,62 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
       if (!byCourse[course]) byCourse[course] = { sum: 0, n: 0 };
       byCourse[course].sum += sc; byCourse[course].n += 1;
     });
-    const courseAvg20 = Object.entries(byCourse)
+    let courseAvg20 = Object.entries(byCourse)
       .map(([label, v]) => ({ label, avg20: (v.sum / Math.max(1, v.n)) / 5 }))
       .sort((a, b) => b.avg20 - a.avg20)
       .slice(0, 5);
+
+    // Si no hay datos reales, generar datos simulados para visualización
+    if (courseAvg20.length === 0) {
+      let sampleCourses = [];
+      
+      // Si hay filtro por curso específico, mostrar por secciones
+      if (filters?.courseId && filters.courseId !== 'all') {
+        sampleCourses = [
+          { label: 'Sección A', avg20: 16.2, attendance: 94 },
+          { label: 'Sección B', avg20: 15.8, attendance: 91 },
+          { label: 'Sección C', avg20: 14.9, attendance: 88 },
+          { label: 'Sección D', avg20: 15.5, attendance: 92 },
+        ];
+      } else {
+        // Mostrar por cursos
+        sampleCourses = [
+          { label: '4to Básico A', avg20: 16.8, attendance: 95 },
+          { label: '3ro Básico B', avg20: 15.2, attendance: 89 },
+          { label: '5to Básico A', avg20: 14.6, attendance: 92 },
+          { label: '2do Básico C', avg20: 13.9, attendance: 87 },
+          { label: '1ro Medio A', avg20: 12.4, attendance: 85 }
+        ];
+      }
+      
+      // Filtrar cursos según los filtros activos (solo si no es filtro por curso específico)
+      if (!filters?.courseId || filters.courseId === 'all') {
+        if (filters?.level === 'basica') {
+          sampleCourses = sampleCourses.filter(c => c.label.includes('Básico'));
+        } else if (filters?.level === 'media') {
+          sampleCourses = sampleCourses.filter(c => c.label.includes('Medio'));
+        }
+      }
+      
+      // Ajustar datos según el semestre
+      if (filters?.semester === 'S1') {
+        // Primer semestre: mejores notas y asistencia
+        sampleCourses = sampleCourses.map(c => ({
+          ...c,
+          avg20: Math.min(20, c.avg20 + 1.5),
+          attendance: Math.min(100, c.attendance + 3)
+        }));
+      } else if (filters?.semester === 'S2') {
+        // Segundo semestre: notas y asistencia ligeramente menores
+        sampleCourses = sampleCourses.map(c => ({
+          ...c,
+          avg20: Math.max(10, c.avg20 - 0.8),
+          attendance: Math.max(70, c.attendance - 4)
+        }));
+      }
+      
+      courseAvg20 = sampleCourses.slice(0, 5);
+    }
 
     // Promedio mensual (últimos 5 meses) 0-20 para "Notas por Fecha"
     const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -783,61 +1055,196 @@ export default function TeacherStatisticsPage() {
     return Array.from(lv);
   }, [teacherCourses]);
 
-  // KPIs para admin (si no es admin, igual puede calcularse sin problema)
-  const adminKPIs = useAdminKPIs({
+  // KPIs dinámicos para profesor según filtros activos
+  const dynamicKPIs = useAdminKPIs({
     level: selectedLevel !== 'all' ? selectedLevel : undefined,
-    courseId: adminCourse !== 'all' ? adminCourse : undefined,
-    sectionId: adminSection !== 'all' ? adminSection : undefined,
+    courseId: adminCourse !== 'all' ? adminCourse : (selectedCourse !== 'all' ? selectedCourse.split('-').slice(0,-1).join('-') : undefined),
+    sectionId: adminSection !== 'all' ? adminSection : (selectedCourse !== 'all' ? selectedCourse.split('-').slice(-1)[0] : undefined),
     semester: semester !== 'all' ? semester : undefined,
   });
 
   const exportPDF = async () => {
     try {
       const container = document.getElementById('teacher-stats-container');
-      if (!container) return;
-      // Ajustar ancho de página y márgenes
+      if (!container) {
+        console.error('No se encontró el contenedor teacher-stats-container');
+        return;
+      }
+
+      // Configurar PDF
       const pdf = new jsPDF('p', 'pt', 'a4');
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
-      const margin = 24;
+      const margin = 30;
 
-      // Captura ÚNICA de todo el contenedor para mantener flujo vertical continuo
-      const canvas = await html2canvas(container as HTMLElement, { scale: 2, backgroundColor: '#0b1220' });
-      const imgData = canvas.toDataURL('image/png');
+      // Mostrar indicador de carga
+      const loadingEl = document.createElement('div');
+      loadingEl.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.8);color:white;padding:20px;border-radius:8px;z-index:10000;font-family:system-ui';
+      loadingEl.textContent = 'Generando PDF...';
+      document.body.appendChild(loadingEl);
 
-      // Escala para ajustar al ancho de la página manteniendo proporción
-      const ratio = (pageWidth - margin * 2) / canvas.width;
-      const pageContentHeight = pageHeight - margin * 2;
-      const sliceHeightPx = Math.floor(pageContentHeight / ratio); // alto en píxeles del canvas por página
-
-      const totalPages = Math.max(1, Math.ceil(canvas.height / sliceHeightPx));
-
-      // Crear slices verticales del canvas para cada página
-      for (let page = 0; page < totalPages; page++) {
-        if (page > 0) pdf.addPage();
-        const sliceCanvas = document.createElement('canvas');
-        sliceCanvas.width = canvas.width;
-        sliceCanvas.height = Math.min(sliceHeightPx, canvas.height - page * sliceHeightPx);
-        const ctx = sliceCanvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#0b1220';
-          ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
-          ctx.drawImage(
-            canvas,
-            0, page * sliceHeightPx, // origen Y en el canvas grande
-            canvas.width, sliceCanvas.height, // tamaño de recorte
-            0, 0, // destino
-            sliceCanvas.width, sliceCanvas.height
-          );
+      // Ocultar temporalmente el botón de descarga y otros elementos no deseados
+      const downloadButton = container.querySelector('[data-download-button]') || container.querySelector('button:has(.lucide-download)');
+      const originalDisplays: Array<{ element: Element; display: string }> = [];
+      
+      // Ocultar botones de descarga y elementos de navegación
+      const elementsToHide = container.querySelectorAll('button, .download-btn, [aria-label*="download"], [aria-label*="Download"]');
+      elementsToHide.forEach(el => {
+        const element = el as HTMLElement;
+        if (element.textContent?.toLowerCase().includes('download') || 
+            element.textContent?.toLowerCase().includes('descargar') ||
+            element.querySelector('.lucide-download')) {
+          originalDisplays.push({ element, display: element.style.display });
+          element.style.display = 'none';
         }
-        const sliceData = sliceCanvas.toDataURL('image/png');
-        const w = canvas.width * ratio;
-        const h = sliceCanvas.height * ratio;
-        pdf.addImage(sliceData, 'PNG', (pageWidth - w) / 2, margin, w, h, undefined, 'FAST');
+      });
+
+      // Optimizar captura para mejor calidad y compatibilidad con contenido dinámico
+      const canvas = await html2canvas(container as HTMLElement, {
+        scale: 1.8, // Mejor calidad
+        backgroundColor: '#1e293b', // Color de fondo oscuro consistente
+        useCORS: true,
+        allowTaint: true,
+        foreignObjectRendering: true,
+        logging: false,
+        width: container.scrollWidth,
+        height: container.scrollHeight,
+        scrollX: 0,
+        scrollY: 0,
+        // Mejorar rendering de SVGs y gráficos
+        onclone: (clonedDoc) => {
+          // Asegurar que los estilos se aplican correctamente
+          const clonedContainer = clonedDoc.getElementById('teacher-stats-container');
+          if (clonedContainer) {
+            clonedContainer.style.transform = 'none';
+            clonedContainer.style.position = 'static';
+            clonedContainer.style.padding = '20px';
+          }
+          
+          // Ocultar elementos no deseados en el clon también
+          const clonedElementsToHide = clonedDoc.querySelectorAll('button, .download-btn, [aria-label*="download"], [aria-label*="Download"]');
+          clonedElementsToHide.forEach(el => {
+            const element = el as HTMLElement;
+            if (element.textContent?.toLowerCase().includes('download') || 
+                element.textContent?.toLowerCase().includes('descargar') ||
+                element.querySelector('.lucide-download')) {
+              element.style.display = 'none';
+            }
+          });
+        }
+      });
+
+      // Restaurar elementos ocultos
+      originalDisplays.forEach(({ element, display }) => {
+        (element as HTMLElement).style.display = display;
+      });
+
+      document.body.removeChild(loadingEl);
+
+      if (!canvas.width || !canvas.height) {
+        throw new Error('No se pudo capturar el contenido');
       }
-  pdf.save(`${t('statisticsExportPrefix','estadisticas')}-${new Date().toISOString().slice(0,10)}.pdf`);
+
+      // Agregar encabezado al PDF
+      pdf.setFillColor(30, 41, 59); // Color de fondo oscuro
+      pdf.rect(0, 0, pageWidth, 80, 'F');
+      
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFontSize(18);
+      pdf.setFont('helvetica', 'bold');
+      pdf.text('Estadísticas - Smart Student', margin, 35);
+      
+      pdf.setFontSize(12);
+      pdf.setFont('helvetica', 'normal');
+      const today = new Date().toLocaleDateString('es-ES', { 
+        year: 'numeric', 
+        month: 'long', 
+        day: 'numeric' 
+      });
+      pdf.text(`Generado el ${today}`, margin, 55);
+
+      // Filtros activos
+      const activeFilterParts = [];
+      if (semester !== 'all') activeFilterParts.push(semester === 'S1' ? '1er Semestre' : '2do Semestre');
+      if (selectedLevel !== 'all') activeFilterParts.push(selectedLevel === 'basica' ? 'Básica' : 'Media');
+      if (adminCourse !== 'all' || selectedCourse !== 'all') activeFilterParts.push('Curso específico');
+      
+      if (activeFilterParts.length > 0) {
+        pdf.text(`Filtros: ${activeFilterParts.join(' • ')}`, margin, 70);
+      }
+
+      // Calcular dimensiones optimizadas para el contenido
+      const contentStartY = 100; // Después del encabezado
+      const availableHeight = pageHeight - contentStartY - margin;
+      const imgWidth = pageWidth - (margin * 2);
+      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+
+      // Si la imagen cabe en una página
+      if (imgHeight <= availableHeight) {
+        const imgData = canvas.toDataURL('image/png', 0.95);
+        pdf.addImage(imgData, 'PNG', margin, contentStartY, imgWidth, imgHeight);
+      } else {
+        // Dividir en múltiples páginas
+        const totalPages = Math.ceil(imgHeight / availableHeight);
+        const sliceHeight = canvas.height / totalPages;
+
+        for (let i = 0; i < totalPages; i++) {
+          if (i > 0) {
+            pdf.addPage();
+            // Agregar encabezado reducido en páginas adicionales
+            pdf.setFillColor(30, 41, 59);
+            pdf.rect(0, 0, pageWidth, 50, 'F');
+            pdf.setTextColor(255, 255, 255);
+            pdf.setFontSize(14);
+            pdf.setFont('helvetica', 'bold');
+            pdf.text(`Estadísticas - Página ${i + 1} de ${totalPages}`, margin, 30);
+          }
+
+          // Crear slice del canvas
+          const sliceCanvas = document.createElement('canvas');
+          sliceCanvas.width = canvas.width;
+          sliceCanvas.height = Math.min(sliceHeight, canvas.height - (i * sliceHeight));
+          
+          const ctx = sliceCanvas.getContext('2d');
+          if (ctx) {
+            // Fondo oscuro consistente
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+            
+            // Dibujar el slice
+            ctx.drawImage(
+              canvas,
+              0, i * sliceHeight, // origen
+              canvas.width, sliceCanvas.height, // tamaño fuente
+              0, 0, // destino
+              sliceCanvas.width, sliceCanvas.height // tamaño destino
+            );
+          }
+
+          const sliceData = sliceCanvas.toDataURL('image/png', 0.95);
+          const sliceImgHeight = (sliceCanvas.height * imgWidth) / sliceCanvas.width;
+          const currentContentStartY = i === 0 ? contentStartY : 60; // Menos espacio en páginas adicionales
+          pdf.addImage(sliceData, 'PNG', margin, currentContentStartY, imgWidth, sliceImgHeight);
+        }
+      }
+
+      // Generar nombre de archivo con filtros activos
+      const filterParts = [];
+      if (semester !== 'all') filterParts.push(semester === 'S1' ? '1S' : '2S');
+      if (selectedLevel !== 'all') filterParts.push(selectedLevel);
+      if (adminCourse !== 'all' || selectedCourse !== 'all') filterParts.push('curso');
+      
+      const fileName = `${t('statisticsExportPrefix','estadisticas')}-${filterParts.join('-')}-${new Date().toISOString().slice(0,10)}.pdf`;
+      pdf.save(fileName);
+
     } catch (e) {
       console.error('[TeacherStatisticsPage] Error exportando PDF:', e);
+      // Mostrar error al usuario
+      const errorEl = document.createElement('div');
+      errorEl.style.cssText = 'position:fixed;top:20px;right:20px;background:#ef4444;color:white;padding:12px 16px;border-radius:6px;z-index:10000;font-family:system-ui;font-size:14px;max-width:300px';
+      errorEl.textContent = 'Error al generar PDF. Por favor, inténtalo de nuevo.';
+      document.body.appendChild(errorEl);
+      setTimeout(() => document.body.removeChild(errorEl), 5000);
     }
   };
 
@@ -878,17 +1285,20 @@ export default function TeacherStatisticsPage() {
       {/* Filtros ADMIN (compactos, color diferenciado) */}
       {user?.role === 'admin' && (
         <div className="grid grid-cols-1 md:grid-cols-4 gap-2" data-section>
+          {/* Helper local: Badge cuadrado clickable */}
+          {/* Nota: usamos div Badge con role=button para estilo consistente */}
           {/* Semestre */}
           <Card className="p-0 border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20">
             <CardContent className="p-3 flex flex-col items-start gap-2">
               <div className="text-xs text-rose-900 dark:text-rose-300">{t('filterSemester','Semestre')}</div>
-              <div className="w-full flex flex-wrap gap-1.5">
+              <div className="w-full grid grid-cols-2 gap-1.5">
                 {(['S1','S2'] as Semester[]).map(s => (
-                  <button
+                  <Badge
                     key={s}
-                    className={`text-[11px] px-2 py-0.5 rounded border ${semester === s ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                    role="button"
                     onClick={() => setSemester(semester === s ? 'all' : s)}
-                  >{s === 'S1' ? t('firstSemesterShort','1er') : t('secondSemesterShort','2do')}</button>
+                    className={`cursor-pointer select-none w-full justify-center py-2 border !rounded-md ${semester === s ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                  >{s === 'S1' ? t('firstSemesterShort','1er') : t('secondSemesterShort','2do')}</Badge>
                 ))}
               </div>
             </CardContent>
@@ -898,18 +1308,19 @@ export default function TeacherStatisticsPage() {
           <Card className="p-0 border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20">
             <CardContent className="p-3 flex flex-col items-start gap-2">
               <div className="text-xs text-rose-900 dark:text-rose-300">{t('levels','Niveles')}</div>
-              <div className="w-full flex flex-wrap gap-1.5">
+              <div className="w-full grid grid-cols-2 gap-1.5">
                 {(['basica','media'] as Array<Level>).map(lv => (
-                  <button
+                  <Badge
                     key={lv}
-                    className={`text-[11px] px-2 py-0.5 rounded border ${selectedLevel === lv ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                    role="button"
                     onClick={() => {
                       setSelectedLevel(selectedLevel === lv ? 'all' : lv);
                       // Al cambiar nivel, reiniciar curso/sección admin
                       setAdminCourse('all');
                       setAdminSection('all');
                     }}
-                  >{lv === 'basica' ? t('levelBasic','Básica') : t('levelHigh','Media')}</button>
+                    className={`cursor-pointer select-none w-full justify-center py-2 border !rounded-md ${selectedLevel === lv ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                  >{lv === 'basica' ? t('levelBasic','Básica') : t('levelHigh','Media')}</Badge>
                 ))}
               </div>
             </CardContent>
@@ -948,7 +1359,7 @@ export default function TeacherStatisticsPage() {
             <Card className="p-0 border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20">
               <CardContent className="p-3 flex flex-col items-start gap-2">
                 <div className="text-xs text-rose-900 dark:text-rose-300">{t('filterSection','Sección')}</div>
-    <div className="w-full flex flex-wrap gap-1.5">
+                <div className="w-full grid gap-1.5 [grid-template-columns:repeat(auto-fit,minmax(8rem,1fr))]">
                   {adminSections
                     .filter(s => {
                       try {
@@ -960,11 +1371,12 @@ export default function TeacherStatisticsPage() {
                       } catch { return true; }
                     })
                     .map(s => (
-                      <button
+                      <Badge
                         key={s.id}
-                        className={`text-[11px] px-2 py-0.5 rounded border ${adminSection === s.id ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
-      onClick={() => setAdminSection(adminSection === s.id ? 'all' : s.id)}
-                      >{(s.label || '').replace(/.*\bSecci[óo]n\s*/i, '') || s.label}</button>
+                        role="button"
+                        onClick={() => setAdminSection(adminSection === s.id ? 'all' : s.id)}
+                        className={`cursor-pointer select-none w-full justify-center py-2 border !rounded-md ${adminSection === s.id ? 'bg-rose-600 text-white border-transparent' : 'bg-transparent text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'}`}
+                      >{(s.label || '').replace(/.*\bSecci[óo]n\s*/i, '') || s.label}</Badge>
                     ))}
                 </div>
               </CardContent>
@@ -973,58 +1385,56 @@ export default function TeacherStatisticsPage() {
         </div>
       )}
 
-      {/* KPIs ADMIN debajo de los filtros */}
-    {user?.role === 'admin' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-2" data-section>
-            <Card className="select-none">
-              <CardContent className="p-4 flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
-                  <Users className="w-6 h-6" />
-                </div>
-                <div>
-          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{adminKPIs.studentsCount}</div>
-                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('students','Estudiantes')}</div>
-                </div>
-              </CardContent>
-            </Card>
+      {/* KPIs debajo de los filtros: ahora dinámicos para admin y profesor */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-2" data-section>
+        <Card className="select-none">
+          <CardContent className="p-4 flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+              <Users className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{dynamicKPIs.studentsCount}</div>
+              <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('students','Estudiantes')}</div>
+            </div>
+          </CardContent>
+        </Card>
 
-            <Card className="select-none">
-              <CardContent className="p-4 flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
-                  <GraduationCap className="w-6 h-6" />
-                </div>
-                <div>
-          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{adminKPIs.coursesCount}</div>
-                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('coursesLabel','Cursos')}</div>
-                </div>
-              </CardContent>
-            </Card>
+        <Card className="select-none">
+          <CardContent className="p-4 flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+              <GraduationCap className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{dynamicKPIs.coursesCount}</div>
+              <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('coursesLabel','Cursos')}</div>
+            </div>
+          </CardContent>
+        </Card>
 
-            <Card className="select-none">
-              <CardContent className="p-4 flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
-                  <UserCheck className="w-6 h-6" />
-                </div>
-                <div>
-          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{adminKPIs.teachersCount}</div>
-                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('userManagementTeachers','Profesores')}</div>
-                </div>
-              </CardContent>
-            </Card>
+        <Card className="select-none">
+          <CardContent className="p-4 flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+              <UserCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{dynamicKPIs.teachersCount}</div>
+              <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('userManagementTeachers','Profesores')}</div>
+            </div>
+          </CardContent>
+        </Card>
 
-            <Card className="select-none">
-              <CardContent className="p-4 flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
-                  <CheckCircle2 className="w-6 h-6" />
-                </div>
-                <div>
-          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{`${adminKPIs.attendancePct.toFixed(2)}%`}</div>
-                  <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('cardAttendanceTitle','Asistencia')}</div>
-                </div>
-              </CardContent>
-            </Card>
+        <Card className="select-none">
+          <CardContent className="p-4 flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-300">{`${dynamicKPIs.attendancePct.toFixed(2)}%`}</div>
+              <div className="text-[11px] tracking-wide text-muted-foreground uppercase">{t('cardAttendanceTitle','Asistencia')}</div>
+            </div>
+          </CardContent>
+        </Card>
       </div>
-    )}
 
   {/* Filtros generales (oculto completo para admin salvo período que ya está arriba) */}
   {user?.role !== 'admin' && (
@@ -1054,17 +1464,19 @@ export default function TeacherStatisticsPage() {
         <Card className="select-none">
           <CardContent className="p-4 flex flex-col items-start gap-2">
             <div className="text-sm text-muted-foreground">{t('levels', 'Niveles')}</div>
-            <div className="w-full flex flex-wrap gap-2">
-              <button
-                className={`text-xs px-2 py-1 rounded border ${selectedLevel === 'all' ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
+            <div className="w-full grid grid-cols-2 gap-2">
+              <Badge
+                role="button"
                 onClick={() => setSelectedLevel('all')}
-              >{t('all', 'Todos')}</button>
+                className={`cursor-pointer select-none w-full justify-center py-2 border !rounded-md ${selectedLevel === 'all' ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
+              >{t('all', 'Todos')}</Badge>
               {availableLevels.map(lv => (
-                <button
+                <Badge
                   key={lv}
-                  className={`text-xs px-2 py-1 rounded border ${selectedLevel === lv ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
+                  role="button"
                   onClick={() => setSelectedLevel(lv)}
-                >{lv === 'basica' ? t('levelBasic','Básica') : t('levelHigh','Media')}</button>
+                  className={`cursor-pointer select-none w-full justify-center py-2 border !rounded-md ${selectedLevel === lv ? 'bg-[hsl(var(--custom-rose-700))] text-white border-transparent' : 'bg-transparent text-muted-foreground border-muted'}`}
+                >{lv === 'basica' ? t('levelBasic','Básica') : t('levelHigh','Media')}</Badge>
               ))}
             </div>
           </CardContent>
@@ -1136,11 +1548,44 @@ export default function TeacherStatisticsPage() {
 
       {/* Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" data-section>
-        {/* Gráfico temporal de asistencia con filtros */}
+        {/* Gráfico temporal de asistencia conectado a Calendario */}
         <AttendanceTrendCard
           period={period}
           teacherUsername={user?.username || ''}
-          teacherCourses={teacherCourses}
+          filters={{
+            semester: semester !== 'all' ? semester : undefined,
+            courseId: adminCourse !== 'all' ? adminCourse : (selectedCourse !== 'all' ? selectedCourse.split('-').slice(0,-1).join('-') : undefined),
+            sectionId: adminSection !== 'all' ? adminSection : (selectedCourse !== 'all' ? selectedCourse.split('-').slice(-1)[0] : undefined),
+            level: selectedLevel !== 'all' ? selectedLevel : undefined,
+          }}
+          titleSummary={(() => {
+            const parts: string[] = [];
+            if (semester !== 'all') parts.push(semester === 'S1' ? '1er Semestre' : '2do Semestre');
+            // Intentar obtener etiqueta de curso y sección
+            let label = '';
+            if (adminCourse !== 'all') {
+              try {
+                const courses = [...JSON.parse(localStorage.getItem('smart-student-admin-courses')||'[]'), ...JSON.parse(localStorage.getItem('smart-student-courses')||'[]')];
+                const c = courses.find((x:any)=> String(x?.id) === String(adminCourse));
+                label = c?.fullName || c?.displayName || c?.longName || c?.label || c?.gradeName || c?.name || String(adminCourse);
+              } catch {}
+            } else if (selectedCourse !== 'all') {
+              const tc = teacherCourses.find(t=> t.id === selectedCourse);
+              label = tc?.label || label;
+            }
+            if (label) parts.push(label);
+            if (adminSection !== 'all') {
+              try {
+                const sections = [...JSON.parse(localStorage.getItem('smart-student-admin-sections')||'[]'), ...JSON.parse(localStorage.getItem('smart-student-sections')||'[]')];
+                const s = sections.find((x:any)=> String(x?.id||x?.sectionId) === String(adminSection));
+                const secName = (s?.fullName || s?.displayName || s?.longName || s?.label || s?.name || '').replace(/.*\bSecci[óo]n\s*/i, '');
+                if (secName) parts.push(secName);
+              } catch {}
+            } else if (selectedCourse !== 'all') {
+              // selectedCourse ya incluye sección en la etiqueta
+            }
+            return parts.join(' ');
+          })()}
         />
 
   <Card>
@@ -1161,30 +1606,17 @@ export default function TeacherStatisticsPage() {
 
       {/* Gráficos principales */}
   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" data-section>
-        {/* Comparación de Cursos (barras) */}
-        <Card>
-          <CardHeader>
-            <CardTitle>{t('courseComparison', 'Comparación de Cursos')}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="h-56 flex items-end gap-4 px-2">
-              {(() => { const data = stats.courseAvg20 ?? []; return data; })().map((c, idx, arr) => {
-                const max = Math.max(1, ...arr.map((x: any) => x.avg20));
-                const h = Math.round((c.avg20 / max) * 180);
-                const color = ['#60A5FA','#F9A8D4','#C4B5FD','#34D399'][idx % 4];
-                return (
-                  <div key={c.label} className="flex-1 flex flex-col items-center">
-                    <div style={{ height: `${h}px`, backgroundColor: color }} className="w-10 rounded-t-md"></div>
-                    <div className="mt-2 text-sm text-center truncate w-16" title={c.label}>{c.label}</div>
-                  </div>
-                );
-              })}
-              {(stats.courseAvg20?.length ?? 0) === 0 && (
-                <p className="text-sm text-muted-foreground">{t('noData', 'Sin datos')}</p>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+        {/* Comparación de Cursos (líneas) */}
+        <CourseComparisonChart 
+          data={stats.courseAvg20 ?? []} 
+          filters={{
+            courseSectionId: selectedCourse !== 'all' ? selectedCourse : undefined,
+            level: selectedLevel !== 'all' ? selectedLevel as Level : undefined,
+            courseId: adminCourse !== 'all' ? adminCourse : undefined,
+            sectionId: adminSection !== 'all' ? adminSection : undefined,
+            semester: semester !== 'all' ? semester as Exclude<Semester, 'all'> : undefined,
+          }}
+        />
 
         {/* Notas por Fecha (línea) */}
         <Card>

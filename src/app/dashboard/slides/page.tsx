@@ -717,7 +717,8 @@ export default function SlidesPage() {
                     // 1) Preferir exactamente la imagen elegida por el profesor en el editor
                     const curated = resolveCuratedUrl(it.topic, it.subjectName, s?.title) ||
                                     resolveCuratedUrl(it.topic, it.subjectName, (s?.content || []).join(' '));
-                    let preferred = s?.imageUrl || curated || (pool[idx + 1] || resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, s?.title, s?.content));
+                    // Prioridad: curada > pool temático > imagen previa > fallback
+                    let preferred = curated || (pool[idx + 1] || undefined) || s?.imageUrl || resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, s?.title, s?.content);
                     // Evitar duplicados entre diapositivas compartidas para que el alumno reciba fondos distintos
                     if (preferred && used.has(preferred)) {
                       const alt = pool[idx + 1] || resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, s?.title, s?.content);
@@ -1061,7 +1062,13 @@ export default function SlidesPage() {
                 if (isPreviewExport) {
                   const curated = resolveCuratedUrl(it.topic, it.subjectName, slide.title) || resolveCuratedUrl(it.topic, it.subjectName, (slide.content || []).join(' '));
                   const chosen = (Array.isArray(previewBgChosen) && previewBgChosen[idx]) ? previewBgChosen[idx]
-                    : (curated || (slide as any).imageUrl || (Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, slide.title, slide.content)));
+                    : (
+                        // Prioridad: curada > pool temático > imagen previa > fallback
+                        curated ||
+                        (Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : undefined) ||
+                        (slide as any).imageUrl ||
+                        resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, slide.title, slide.content)
+                      );
                   const data = chosen ? await toDataUrl(chosen) : null;
                   if (data) bgDataUrl = data;
                 }
@@ -1928,7 +1935,7 @@ export default function SlidesPage() {
             <div className="flex items-center gap-4 text-sm text-blue-200">
               <div className="flex items-center gap-1">
                 <Brain className="w-4 h-4" />
-                <span>{translate('slidesFeatureAi') || 'Asistencia IA'}</span>
+                <span>{translate('slidesFeatureAI') || 'Asistencia IA'}</span>
               </div>
               <div className="flex items-center gap-1">
                 <Download className="w-4 h-4" />
