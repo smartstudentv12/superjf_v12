@@ -1337,6 +1337,7 @@
     "configImportErrorTitle": "Error en importación",
     "configImportErrorDescription": "No se pudieron importar los datos. Verifica el formato del archivo.",
     "configInvalidFileFormat": "Formato de archivo inválido",
+    "configConfirmImportButton": "Aceptar e importar",
     "configDataDeletedDescription": "Todos los datos han sido eliminados",
     "configPasswordsRegeneratedTitle": "Contraseñas regeneradas",
     "configPasswordsRegeneratedDescription": "Se regeneraron {{count}} contraseñas",

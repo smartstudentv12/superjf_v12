@@ -1341,6 +1341,7 @@
     "configImportErrorTitle": "Import Error",
     "configImportErrorDescription": "Could not import data. Check file format.",
     "configInvalidFileFormat": "Invalid file format",
+    "configConfirmImportButton": "Confirm and import",
     "configDataDeletedDescription": "All data has been deleted",
     "configPasswordsRegeneratedTitle": "Passwords Regenerated",
     "configPasswordsRegeneratedDescription": "{{count}} passwords were regenerated",

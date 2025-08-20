@@ -276,6 +276,8 @@ export default function NotificationsPanel({ count: propCount }: NotificationsPa
 
       const received = all
         .filter(belongsToStudent)
+        // Solo no leídas para que desaparezcan al leer
+        .filter((c: any) => !((c.readBy || []).includes(user.id)))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
         .slice(0, 5); // limitar a 5 más recientes
       setStudentCommunications(received);
@@ -2170,7 +2172,7 @@ export default function NotificationsPanel({ count: propCount }: NotificationsPa
           </Button>
         </PopoverTrigger>
         
-        <PopoverContent className="w-80 md:w-96 p-0 max-h-[80vh] overflow-hidden" align="end">
+  <PopoverContent className="w-80 md:w-96 p-0 max-h-[80vh] overflow-y-auto" align="end">
           <Card className="border-0 h-full flex flex-col max-h-[80vh]">
             <CardHeader className="pb-2 pt-4 px-4 flex-shrink-0">
               <CardTitle className="text-lg font-semibold flex items-center justify-between">
@@ -2195,7 +2197,7 @@ export default function NotificationsPanel({ count: propCount }: NotificationsPa
             </CardHeader>
             
             <ScrollArea className="flex-1 h-full">
-              <div className="max-h-[60vh] overflow-y-auto px-1">
+              <div className="max-h-[70vh] px-1">
                 <CardContent className="p-0 space-y-0">
                   {/* Admin: Password Reset Requests */}
               {user?.role === 'admin' && (
@@ -2365,33 +2367,94 @@ export default function NotificationsPanel({ count: propCount }: NotificationsPa
                               {translate('communicationsSection') || 'Comunicaciones'} ({studentCommunications.filter(c => !(c.readBy||[]).includes(user?.id)).length})
                             </h3>
                           </div>
-                          {studentCommunications.map(comm => (
+                          {studentCommunications.map(comm => {
+                            // Recuperar nombres de curso y sección si están disponibles
+                            const coursesRaw = typeof window !== 'undefined' ? localStorage.getItem('smart-student-courses') : null;
+                            const sectionsRaw = typeof window !== 'undefined' ? localStorage.getItem('smart-student-sections') : null;
+                            const courses = coursesRaw ? JSON.parse(coursesRaw) : [];
+                            const sections = sectionsRaw ? JSON.parse(sectionsRaw) : [];
+                            const courseName = comm.targetCourseName || courses.find((c: any) => c.id === comm.targetCourse)?.name || '';
+                            const sectionName = comm.targetSectionName || sections.find((s: any) => s.id === comm.targetSection)?.name || '';
+                            const csLabel = [courseName, sectionName].filter(Boolean).join(' ');
+                            // Detectar si es una comunicación por presentación compartida
+                            const isSlideShare = !!(comm?.attachment?.type === 'slide');
+                            const defaultShareMsgs = [
+                              'El profesor ha compartido una presentación de clase.',
+                              'The teacher has shared a class presentation.'
+                            ];
+                            return (
                             <div key={comm.id} className="p-4 hover:bg-muted/50">
                               <div className="flex items-start gap-3">
                                 <div className="bg-red-100 dark:bg-red-800 p-2 rounded-full">
                                   <Megaphone className="h-4 w-4 text-red-600 dark:text-red-300" />
                                 </div>
                                 <div className="flex-1 min-w-0">
-                                  <div className="flex items-center justify-between">
-                                    <p className="font-medium text-sm text-red-800 dark:text-red-200 truncate">
-                                      {comm.title}
-                                    </p>
-                                    <Badge variant="outline" className={`text-xs ${(!(comm.readBy||[]).includes(user?.id)) ? 'border-red-300 text-red-700 bg-red-50 dark:border-red-600 dark:text-red-300 dark:bg-red-900/30' : 'border-gray-200 text-gray-600 bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:bg-gray-900/20'}`}>
+                                  <div className="flex items-start justify-between gap-2">
+                                    {/* Título dividido en 2 líneas: prefijo y tema */}
+                                    <div className="min-w-0 flex-1">
+                                      {(() => {
+                                        const raw = String(comm.title || '');
+                                        const parts = raw.split(':');
+                                        const prefix = parts.shift()?.trim() || raw;
+                                        const topic = parts.join(':').trim();
+                                        return (
+                                          <div className="text-red-800 dark:text-red-200">
+                                            <span className="block font-medium text-sm truncate">{prefix}</span>
+                                            {topic && (
+                                              <span className="block text-[13px] text-red-700 dark:text-red-300 break-words">
+                                                {topic}
+                                              </span>
+                                            )}
+                                          </div>
+                                        );
+                                      })()}
+                                    </div>
+                                    <Badge variant="outline" className={`shrink-0 text-xs ${(!(comm.readBy||[]).includes(user?.id)) ? 'border-red-300 text-red-700 bg-red-50 dark:border-red-600 dark:text-red-300 dark:bg-red-900/30' : 'border-gray-200 text-gray-600 bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:bg-gray-900/20'}`}>
                                       {(!(comm.readBy||[]).includes(user?.id)) ? translate('unreadCommunication') || 'Sin leer' : translate('readCommunication') || 'Leído'}
                                     </Badge>
                                   </div>
-                                  <p className="text-xs text-muted-foreground mt-1 truncate">
+                                  {/* Meta: curso-sección en una línea y debajo profesor • fecha */}
+                                  {csLabel ? (
+                                    <p className="text-xs text-muted-foreground mt-1 truncate">
+                                      <span className="font-medium text-red-700 dark:text-red-300">{csLabel}</span>
+                                    </p>
+                                  ) : null}
+                                  <p className="text-xs text-muted-foreground mt-0.5 truncate">
                                     {getDisplayNameById(comm.senderId)} • {formatDate(comm.createdAt)}
                                   </p>
+                                  {/* Adelanto del contenido para mejor claridad */}
+                                  {comm.content && !isSlideShare && !defaultShareMsgs.includes(String(comm.content).trim()) ? (
+                                    <p className="text-sm text-muted-foreground mt-1 line-clamp-2 break-words">
+                                      {comm.content}
+                                    </p>
+                                  ) : null}
                                   <div className="mt-2">
-                                    <Link href={`/dashboard/comunicaciones?commId=${encodeURIComponent(comm.id)}#open`} className="inline-block mt-1 text-xs text-red-600 dark:text-red-300 hover:underline">
+                                    <Link href={`/dashboard/comunicaciones?commId=${encodeURIComponent(comm.id)}#open`} className="inline-block mt-1 text-xs text-red-600 dark:text-red-300 hover:underline" onClick={(e) => {
+                                      try {
+                                        if (!user?.id) return;
+                                        const raw = localStorage.getItem('smart-student-communications');
+                                        if (!raw) return;
+                                        const list = JSON.parse(raw);
+                                        const updated = list.map((c: any) => {
+                                          if (c.id !== comm.id) return c;
+                                          const readBy = c.readBy || [];
+                                          if (readBy.includes(user.id)) return c;
+                                          return { ...c, readBy: [...readBy, user.id], readAt: { ...(c.readAt || {}), [user.id]: new Date().toISOString() } };
+                                        });
+                                        localStorage.setItem('smart-student-communications', JSON.stringify(updated));
+                                        // Actualizar panel inmediatamente y notificar
+                                        loadStudentCommunications();
+                                        window.dispatchEvent(new CustomEvent('studentCommunicationsUpdated', { detail: { action: 'read', id: comm.id } }));
+                                        window.dispatchEvent(new CustomEvent('updateDashboardCounts', { detail: { source: 'communications', action: 'read_one' } }));
+                                      } catch {}
+                                    }}>
                                       {translate('viewCommunicationButton') || 'Ver comunicación'}
                                     </Link>
                                   </div>
                                 </div>
                               </div>
                             </div>
-                          ))}
+                          )})}
                         </>
                       )}
                       {/* 1. EVALUACIONES PENDIENTES - FIRST POSITION */}

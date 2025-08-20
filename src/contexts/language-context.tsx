@@ -35,23 +35,38 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   // `mounted` is primarily to gate client-side only operations like localStorage access.
   const [mounted, setMounted] = useState(false);
 
+  // Helper: normalize any variant (e.g., 'EN', 'en-US', 'ES_cl') to our supported set
+  const normalizeLanguage = (val?: string | null): Language => {
+    const s = String(val || '').toLowerCase();
+    if (s.startsWith('en')) return 'en';
+    if (s.startsWith('es')) return 'es';
+    return 'es';
+  };
+
   useEffect(() => {
-    const storedLang = localStorage.getItem('smart-student-lang') as Language | null;
-    if (storedLang && (storedLang === 'es' || storedLang === 'en')) {
-      setLanguageState(storedLang);
-      document.documentElement.lang = storedLang;
-    } else {
-      // If no stored language, ensure the initial state ('es') is reflected.
-      document.documentElement.lang = 'es';
-    }
+    // Read primary key, fall back to a few historical/alternative keys
+    const raw =
+      localStorage.getItem('smart-student-lang') ||
+      localStorage.getItem('language') ||
+      localStorage.getItem('locale') ||
+      localStorage.getItem('i18n-language');
+
+    const normalized = normalizeLanguage(raw);
+    setLanguageState(normalized);
+    document.documentElement.lang = normalized;
+
+    // Persist normalized value back to the canonical key to avoid future mismatches
+    try { localStorage.setItem('smart-student-lang', normalized); } catch {}
     setMounted(true);
   }, []); // Runs once on client mount
   
   const setLanguage = useCallback((lang: Language) => {
-    setLanguageState(lang);
+    // Defensive: ensure only 'es'|'en' is stored, even if callers pass variants
+    const normalized = (String(lang).toLowerCase() === 'en' ? 'en' : 'es') as Language;
+    setLanguageState(normalized);
     if (typeof window !== 'undefined') {
-      localStorage.setItem('smart-student-lang', lang);
-      document.documentElement.lang = lang;
+      localStorage.setItem('smart-student-lang', normalized);
+      document.documentElement.lang = normalized;
     }
   }, []);
 
@@ -65,10 +80,10 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     const langToUse = language;
     
     const keys = key.split('.');
-    let M_TEXT_VALUE = translationsData[langToUse];
+    let M_TEXT_VALUE: string | Translations | NestedTranslations = translationsData[langToUse];
     for (const k of keys) {
-      if (M_TEXT_VALUE && typeof M_TEXT_VALUE === 'object' && k in M_TEXT_VALUE) {
-        M_TEXT_VALUE = M_TEXT_VALUE[k] as string | NestedTranslations;
+      if (M_TEXT_VALUE && typeof M_TEXT_VALUE === 'object' && k in (M_TEXT_VALUE as Record<string, any>)) {
+        M_TEXT_VALUE = (M_TEXT_VALUE as Record<string, any>)[k] as string | NestedTranslations;
       } else {
         // console.warn(`Translation key "${key}" not found for language "${langToUse}".`);
         return key; // Return the key itself if not found

@@ -5,13 +5,15 @@ import { useAuth } from "@/contexts/auth-context";
 import { useLanguage } from "@/contexts/language-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Download, Pencil, Share2, Trash2, FileSpreadsheet, X, Check, Play, Loader2, FileText, Presentation, Palette, Brain, Sparkles, Clock, Eye, Plus, ChevronLeft, ChevronRight } from "lucide-react";
+import { Download, Pencil, Share2, Trash2, FileSpreadsheet, X, Check, Play, Loader2, FileText, Presentation, Palette, Brain, Sparkles, Clock, Eye, Plus, ChevronLeft, ChevronRight, ChevronDown } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
 
 type SlideItem = {
   id: string;
   title: string;
   createdAt: number;
   courseId?: string;
+  sectionId?: string;
   subjectId?: string;
   subjectName?: string;
   topic?: string;
@@ -169,6 +171,20 @@ const resolveIllustrationStaticUrl = (topic?: string, subjectName?: string, slid
   return 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop';
 };
 
+// Igual que resolveIllustrationStaticUrl pero devuelve null si no hay match curado (evita usar un genérico por defecto)
+const resolveCuratedUrl = (topic?: string, subjectName?: string, slideTitle?: string): string | null => {
+  const txt = normalizeAscii(`${topic} ${subjectName} ${slideTitle}`);
+  if (/(astronom|sistema\s*solar|planeta|galax|espacio|universe|space|nasa)/.test(txt)) return 'https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?q=80&w=1200&auto=format&fit=crop';
+  if (/(respir|pulmon|oxigen|alveol|bronq|diafragm|traquea)/.test(txt)) return 'https://images.unsplash.com/photo-1588613259305-59989a937b23?q=80&w=1200&auto=format&fit=crop';
+  if (/(circulator|corazon|cardio|sangre|arterias|venas)/.test(txt)) return 'https://images.unsplash.com/photo-1530023367847-a683933f417e?q=80&w=1200&auto=format&fit=crop';
+  if (/(mate|algebra|geometr|aritm|calculo|funcion|probabil|estat)/.test(txt)) return 'https://images.unsplash.com/photo-1516321497487-e288fb19713f?q=80&w=1200&auto=format&fit=crop';
+  if (/(historia|sociales|civiliz|revoluc|independenc|edad\s*media|antigua)/.test(txt)) return 'https://images.unsplash.com/photo-1548585742-1df49e7532a6?q=80&w=1200&auto=format&fit=crop';
+  if (/(lengua|literat|comunicaci|lectura|escritura|idioma|gramatica)/.test(txt)) return 'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop';
+  if (/(tecnolog|comput|program|informat|robot|ia|inteligencia)/.test(txt)) return 'https://images.unsplash.com/photo-1518779578993-ec3579fee39f?q=80&w=1200&auto=format&fit=crop';
+  if (/(geograf|mapa|planeta|tierra|geolog|clima)/.test(txt)) return 'https://images.unsplash.com/photo-1502920917128-1aa500764cbd?q=80&w=1200&auto=format&fit=crop';
+  return null;
+};
+
 // Heurística simple para temas de astronomía (usado para priorizar portada curada)
 const isAstronomy = (topic?: string, subjectName?: string, slideTitle?: string) => {
   const txt = normalizeAscii(`${topic} ${subjectName} ${slideTitle}`);
@@ -270,6 +286,32 @@ const designThemes: Record<string, DesignTheme> = {
 export default function SlidesPage() {
   const { user } = useAuth();
   const { translate, language } = useLanguage();
+  const { toast } = useToast();
+  // Mapear nombres comunes de asignaturas ES -> EN para mejorar prompts cuando EN está activo
+  const toEnglishSubjectName = (name?: string | null) => {
+    const raw = String(name || '');
+    const n = raw
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/\p{Diacritic}+/gu, '');
+    const test = (re: RegExp) => re.test(n);
+    if (test(/matemat/)) return 'Mathematics';
+    if (test(/lengu(a|e)|lenguaj|comunicacion|literat/)) return 'Language Arts';
+    if (test(/ingles|english/)) return 'English';
+    if (test(/histori|ciencias?\s*social/)) return 'History';
+    if (test(/geograf/)) return 'Geography';
+    if (test(/biolog/)) return 'Biology';
+    if (test(/fisic(?!a\s*educa)/)) return 'Physics';
+    if (test(/quimic/)) return 'Chemistry';
+    if (test(/ciencias?\s*natur/)) return 'Natural Sciences';
+    if (test(/tecnolog|informat|comput/)) return 'Technology';
+    if (test(/musica/)) return 'Music';
+    if (test(/arte|artes?\s*visual/)) return 'Visual Arts';
+    if (test(/educacion\s*fisica/)) return 'Physical Education';
+    if (test(/religion/)) return 'Religion';
+    if (test(/civica|formacion\s*ciudad/)) return 'Civics';
+    return raw || '';
+  };
   // Helper: traducción segura con fallback ES/EN si la clave no existe o retorna el propio key
   const tr = (key: string, esFallback: string, enFallback?: string) => {
     try {
@@ -282,6 +324,7 @@ export default function SlidesPage() {
   };
   const [items, setItems] = useState<SlideItem[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
+  const [sections, setSections] = useState<any[]>([]);
   const [subjects, setSubjects] = useState<any[]>([]);
   const [draft, setDraft] = useState<any>({ slideCount: 10, designTheme: 'professional', designStyle: 'accents' });
   const [designOnly, setDesignOnly] = useState<boolean>(false);
@@ -289,6 +332,8 @@ export default function SlidesPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [assignedCourses, setAssignedCourses] = useState<any[]>([]);
   const [assignedSubjectsByCourse, setAssignedSubjectsByCourse] = useState<Record<string, Array<{ id: string; name: string }>>>({});
+  const [assignedSections, setAssignedSections] = useState<any[]>([]);
+  const [assignedSubjectsBySection, setAssignedSubjectsBySection] = useState<Record<string, Array<{ id: string; name: string }>>>({});
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   // Estado independiente para el modal de edición (no afecta la tarjeta de creación detrás)
@@ -306,7 +351,7 @@ export default function SlidesPage() {
   const [previewTheme, setPreviewTheme] = useState<string>('professional');
   const [previewStyle, setPreviewStyle] = useState<string>('accents');
   const [previewDesignOnly, setPreviewDesignOnly] = useState<boolean>(true);
-  const [previewSelectedCourseId, setPreviewSelectedCourseId] = useState<string | undefined>(undefined);
+  const [previewSelectedSectionId, setPreviewSelectedSectionId] = useState<string | undefined>(undefined);
   const [pptxStepReveal] = useState(false);
   const [showDetailedReport, setShowDetailedReport] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -314,6 +359,7 @@ export default function SlidesPage() {
   useEffect(() => {
     try {
       setCourses(JSON.parse(localStorage.getItem('smart-student-courses') || '[]'));
+  setSections(JSON.parse(localStorage.getItem('smart-student-sections') || '[]'));
       setSubjects(JSON.parse(localStorage.getItem('smart-student-subjects') || '[]'));
     } catch {}
     try {
@@ -333,6 +379,9 @@ export default function SlidesPage() {
         e.key === 'smart-student-admin-courses' ||
         e.key === 'smart-student-admin-sections'
       ) {
+        if (e.key === 'smart-student-sections') {
+          try { setSections(JSON.parse(e.newValue || '[]')); } catch {}
+        }
         computeTeacherAssignments();
       }
     };
@@ -345,16 +394,24 @@ export default function SlidesPage() {
 
   const computeTeacherAssignments = () => {
     try {
-  if (!user || user.role !== 'teacher') { setAssignedCourses([]); setAssignedSubjectsByCourse({}); return; }
+      if (!user || user.role !== 'teacher') {
+        setAssignedCourses([]);
+        setAssignedSubjectsByCourse({});
+        setAssignedSections([]);
+        setAssignedSubjectsBySection({});
+        return;
+      }
       const users = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
       const fullUser = users.find((u: any) => u.username === user.username || u.id === user.id);
       const assignments = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
-      const sections = JSON.parse(localStorage.getItem('smart-student-sections') || '[]');
+      const allSections = JSON.parse(localStorage.getItem('smart-student-sections') || '[]');
       const coursesAll = JSON.parse(localStorage.getItem('smart-student-courses') || '[]');
 
       const my = (assignments || []).filter((a: any) => a && (a.teacherId === fullUser?.id || a.teacherUsername === user.username));
       const courseIds = new Set<string>();
       const subsByCourse: Record<string, Array<{ id: string; name: string }>> = {};
+      const subsBySection: Record<string, Array<{ id: string; name: string }>> = {};
+      const mySections: any[] = [];
       const subsCat = JSON.parse(localStorage.getItem('smart-student-subjects') || '[]');
 
       const getSubj = (sid?: any, sname?: any) => {
@@ -367,22 +424,34 @@ export default function SlidesPage() {
       };
 
       my.forEach((a: any) => {
-        const sec = sections.find((s: any) => s.id === a.sectionId);
+        const sec = allSections.find((s: any) => String(s.id) === String(a.sectionId));
         const courseId = String(sec?.courseId || a.courseId || '');
-        if (!courseId) return;
-        courseIds.add(courseId);
+        const sectionId = String(a.sectionId || sec?.id || '');
+        if (sec && !mySections.some((s: any) => String(s.id) === String(sec.id))) mySections.push(sec);
+        if (courseId) courseIds.add(courseId);
         const subj = getSubj(a.subjectId, a.subjectName);
         if (!subj) return;
-        if (!subsByCourse[courseId]) subsByCourse[courseId] = [];
-        if (!subsByCourse[courseId].some(x => x.id === subj.id || x.name === subj.name)) subsByCourse[courseId].push(subj);
+        if (courseId) {
+          if (!subsByCourse[courseId]) subsByCourse[courseId] = [];
+          if (!subsByCourse[courseId].some(x => x.id === subj.id || x.name === subj.name)) subsByCourse[courseId].push(subj);
+        }
+        if (sectionId) {
+          if (!subsBySection[sectionId]) subsBySection[sectionId] = [];
+          if (!subsBySection[sectionId].some(x => x.id === subj.id || x.name === subj.name)) subsBySection[sectionId].push(subj);
+        }
       });
 
       const ac = coursesAll.filter((c: any) => courseIds.has(String(c.id)));
       setAssignedCourses(ac);
       setAssignedSubjectsByCourse(subsByCourse);
+      setAssignedSections(mySections);
+      setAssignedSubjectsBySection(subsBySection);
     } catch (e) {
       console.error('[Slides] computeTeacherAssignments error', e);
-      setAssignedCourses([]); setAssignedSubjectsByCourse({});
+      setAssignedCourses([]);
+      setAssignedSubjectsByCourse({});
+      setAssignedSections([]);
+      setAssignedSubjectsBySection({});
     }
   };
 
@@ -407,6 +476,25 @@ export default function SlidesPage() {
     } catch { return ''; }
   };
 
+  // Devuelve "Curso Sección" como "8vo Básico B" cuando hay datos
+  const resolveSectionLabel = (sectionId?: string | null) => {
+    try {
+      const sec = sections.find((s: any) => String(s.id) === String(sectionId));
+      if (!sec) return '';
+      const courseName = resolveCourseLabel(sec.courseId);
+      const secName = sec.name || sec.sectionName || '';
+      return [courseName, secName].filter(Boolean).join(' ');
+    } catch { return ''; }
+  };
+
+  // Encuentra el courseId a partir de un sectionId
+  const resolveCourseFromSection = (sectionId?: string | null): string | undefined => {
+    try {
+      const sec = sections.find((s: any) => String(s.id) === String(sectionId));
+      return sec?.courseId ? String(sec.courseId) : undefined;
+    } catch { return undefined; }
+  };
+
   const formatDateTime = (ts?: number) => {
     if (!ts) return '-';
     const d = new Date(ts);
@@ -420,8 +508,8 @@ export default function SlidesPage() {
 
   const handleCreate = async () => {
     if (!user) { alert('Usuario no autenticado'); return; }
-    if (!draft.courseId || !draft.subjectId || !(String(draft.topic||'').trim())) {
-      alert(translate('slidesSelectAllBeforeCreate') || translate('testsSelectAllBeforeCreate') || 'Complete curso, asignatura y tema.');
+    if (!draft.sectionId || !draft.courseId || !draft.subjectId || !(String(draft.topic||'').trim())) {
+      alert(tr('slidesSelectAllBeforeCreate', 'Complete curso-sección, asignatura y tema.', 'Complete course-section, subject and topic.'));
       return;
     }
 
@@ -433,25 +521,29 @@ export default function SlidesPage() {
         topic: draft.topic,
         subject: resolveSubjectName(draft.subjectId),
         slideCount: Number(draft.slideCount || 10),
-        courseId: draft.courseId,
+  courseId: draft.courseId,
+  sectionId: draft.sectionId,
         subjectId: draft.subjectId
       });
 
       // Simular progreso durante la generación
       const progressInterval = setInterval(() => {
         setGenerationProgress(prev => {
-          if (prev < 90) return prev + Math.random() * 15;
+          if (prev < 90) return Math.min(90, prev + Math.random() * 15);
           return prev;
         });
       }, 500);
 
-      // Llamar a la API para generar diapositivas con IA
-    const response = await fetch('/api/generate-slides', {
+      const subjectForApi = (() => {
+        const esName = resolveSubjectName(draft.subjectId);
+        return language === 'en' ? toEnglishSubjectName(esName) : esName;
+      })();
+      const response = await fetch('/api/generate-slides', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topic: draft.topic,
-          subject: resolveSubjectName(draft.subjectId),
+          subject: subjectForApi,
           slideCount: Number(draft.slideCount || 10),
       // Generar en el idioma activo (es/en)
       language: (language === 'en' ? 'en' : 'es')
@@ -480,15 +572,18 @@ export default function SlidesPage() {
       const now = Date.now();
       const subjName = resolveSubjectName(draft.subjectId);
       // Enriquecer slides con consultas/URLs de imagen cuando esté activado
-      const mappedSlides: SlideData[] = (result.slides || []).map((s: SlideData, idx: number) => {
+  const mappedSlides: SlideData[] = (result.slides || []).map((s: SlideData, idx: number) => {
         const enriched: SlideData = {
           ...s,
           imageSearchQuery: s?.imageSearchQuery || `${draft.topic || ''} ${resolveSubjectName(draft.subjectId) || ''} ${s?.title || ''}`.trim() || undefined,
         };
         if (autoImages) {
           try {
-            // Respetar imageUrl ya resuelta por el backend (Photom/otros); si no existe, generar fallback local
-            enriched.imageUrl = s?.imageUrl || resolveIllustrationUrlByIndex(idx + 1, draft.topic, subjName, s?.title, s?.content);
+    // 1) Intentar imagen curada por tema/título/contenido
+    const curated = resolveCuratedUrl(draft.topic, subjName, s?.title) || resolveCuratedUrl(draft.topic, subjName, (s?.content || []).join(' '));
+    // 2) Respetar imageUrl ya resuelta por backend si no hay curada
+    // 3) Fallback: heurística local (Unsplash featured)
+    enriched.imageUrl = curated || s?.imageUrl || resolveIllustrationUrlByIndex(idx + 1, draft.topic, subjName, s?.title, s?.content);
           } catch {}
         }
         return enriched;
@@ -498,7 +593,8 @@ export default function SlidesPage() {
         id: `slide_${now}`,
         title: draft.topic || translate('slidesUntitled') || 'Presentación',
         createdAt: now,
-        courseId: draft.courseId,
+  courseId: draft.courseId,
+  sectionId: draft.sectionId,
         subjectId: draft.subjectId,
         subjectName: subjName,
         topic: draft.topic,
@@ -513,13 +609,11 @@ export default function SlidesPage() {
         useDesignOnly: autoImages ? false : designOnly
       };
       
-      save([item, ...items]);
-      setDraft({ slideCount: 10, designTheme: 'professional' });
-      
-      // Si autoImages está activo y hay tema/asignatura, intentar prebuscar hasta 30 imágenes de fondo
+      // 1) Pre-buscar fondos para portada + cada diapositiva (n = slides + 1)
       try {
         if (autoImages && draft.topic && subjName) {
-          const res = await fetch(`/api/search-images?topic=${encodeURIComponent(draft.topic)}&subject=${encodeURIComponent(subjName)}&n=30&ai=gemini`, { cache: 'no-store' });
+          const n = Math.min(31, Math.max(1, (mappedSlides?.length || Number(draft.slideCount || 10)) + 1));
+          const res = await fetch(`/api/search-images?topic=${encodeURIComponent(draft.topic)}&subject=${encodeURIComponent(subjName)}&n=${n}&ai=gemini`, { cache: 'no-store' });
           if (res.ok) {
             const data = await res.json();
             const list = Array.isArray(data?.urls) ? data.urls.filter((u:string)=> typeof u === 'string' && u) : [];
@@ -532,15 +626,19 @@ export default function SlidesPage() {
         }
       } catch { setPreviewBgPool([]); }
 
-      // Mostrar preview
+      // 2) Mostrar primero la vista previa
       setPreviewSlides(mappedSlides || []);
       setCurrentSlideIndex(0);
       setShowPreview(true);
-  setPreviewMeta({ topic: draft.topic, subjectName: subjName });
-  setPreviewTheme(String(draft.designTheme || 'professional'));
-  setPreviewStyle(String(draft.designStyle || 'accents'));
+      setPreviewMeta({ topic: draft.topic, subjectName: subjName });
+      setPreviewTheme(String(draft.designTheme || 'professional'));
+      setPreviewStyle(String(draft.designStyle || 'accents'));
       setPreviewDesignOnly(!autoImages);
-  setPreviewSelectedCourseId(String(draft.courseId || ''));
+      setPreviewSelectedSectionId(String(draft.sectionId || ''));
+
+      // 3) Inmediatamente después, agregar al historial
+      save([item, ...items]);
+      setDraft({ slideCount: 10, designTheme: 'professional' });
       
     } catch (error) {
       console.error('Error generating slides:', error);
@@ -553,6 +651,27 @@ export default function SlidesPage() {
 
   const handleDelete = (id: string) => {
     // La confirmación ahora se maneja por modal personalizado
+    try {
+      // 1) Eliminar comunicaciones asociadas a esta presentación (attachment.type==='slide' && slideId===id)
+      const commKey = 'smart-student-communications';
+      const allRaw = localStorage.getItem(commKey);
+      if (allRaw) {
+        try {
+          const all = JSON.parse(allRaw);
+          const remaining = Array.isArray(all) ? all.filter((c: any) => {
+            const att = c && c.attachment;
+            return !(att && att.type === 'slide' && String(att.slideId) === String(id));
+          }) : [];
+          if (remaining.length !== (Array.isArray(all) ? all.length : 0)) {
+            localStorage.setItem(commKey, JSON.stringify(remaining));
+            // Notificar cambios (storage + evento custom para campana)
+            try { window.dispatchEvent(new StorageEvent('storage', { key: commKey, newValue: JSON.stringify(remaining) })); } catch {}
+            try { window.dispatchEvent(new CustomEvent('studentCommunicationsUpdated', { detail: { action: 'deleted', slideId: id } })); } catch {}
+          }
+        } catch {}
+      }
+    } catch {}
+    // 2) Eliminar la presentación en sí
     save(items.filter(i => i.id !== id));
   };
 
@@ -560,26 +679,82 @@ export default function SlidesPage() {
     try {
       const commKey = 'smart-student-communications';
       const all = JSON.parse(localStorage.getItem(commKey) || '[]');
-      const entry = {
+  const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
+  // Priorizar portada curada por tema/título; luego usar pool precargado; por último heurística
+  const curatedCover = resolveCuratedUrl(it.topic, it.subjectName, it.title);
+  const coverImageUrl = (curatedCover || pool[0] || resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, it.title)) as string;
+  const entry = {
         id: `comm_${Date.now()}`,
         type: 'course',
         title: `${translate('slidesShareTitle') || 'Presentación compartida'}: ${it.topic || it.title}`,
         content: translate('slidesShareMessage') || 'El profesor ha compartido una presentación de clase.',
-  targetCourse: it.courseId,
-  targetSection: undefined,
-  targetCourseName: (courses.find((c:any)=>String(c.id)===String(it.courseId))?.name)||'',
-  targetSectionName: undefined,
-        createdAt: Date.now(),
+        targetCourse: it.courseId,
+        targetSection: it.sectionId,
+        targetCourseName: resolveCourseLabel(it.courseId) || '',
+        targetSectionName: (sections.find((s:any)=> String(s.id)===String(it.sectionId))?.name) || undefined,
+        createdAt: new Date().toISOString(),
         readBy: [],
-        attachment: { type: 'slide', slideId: it.id },
+        readAt: {},
+        attachment: { 
+          type: 'slide', 
+          slideId: it.id,
+          slide: {
+            id: it.id,
+            title: it.title,
+            topic: it.topic,
+            subjectName: it.subjectName,
+            slideCount: it.slideCount,
+            // Metadatos de diseño para reproducir la misma apariencia del profesor
+            designTheme: it.designTheme || 'professional',
+            designStyle: it.designStyle || 'accents',
+    useDesignOnly: it.useDesignOnly === true,
+            coverImageUrl,
+            // Para cada slide adjuntamos la imagen de fondo preferida y la miniatura si existe
+            slides: Array.isArray(it.slides)
+              ? (() => {
+                  const used = new Set<string>();
+                  const out = it.slides!.map((s, idx) => {
+                    // 1) Preferir exactamente la imagen elegida por el profesor en el editor
+                    const curated = resolveCuratedUrl(it.topic, it.subjectName, s?.title) ||
+                                    resolveCuratedUrl(it.topic, it.subjectName, (s?.content || []).join(' '));
+                    let preferred = s?.imageUrl || curated || (pool[idx + 1] || resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, s?.title, s?.content));
+                    // Evitar duplicados entre diapositivas compartidas para que el alumno reciba fondos distintos
+                    if (preferred && used.has(preferred)) {
+                      const alt = pool[idx + 1] || resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, s?.title, s?.content);
+                      if (alt) preferred = alt;
+                    }
+                    if (preferred) used.add(preferred);
+                    const thumb = s.thumbUrl || preferred;
+                    return ({
+                      title: s.title,
+                      content: s.content,
+                      imageUrl: preferred,
+                      thumbUrl: thumb
+                    });
+                  });
+                  return out;
+                })()
+              : []
+          }
+        },
+        createdBy: user?.username,
+        senderId: user?.id,
+        // Campos legacy opcionales para compatibilidad
         sender: user?.id,
         senderName: user?.displayName || user?.username,
-      };
+      } as any;
       const next = [entry, ...all];
       localStorage.setItem(commKey, JSON.stringify(next));
       window.dispatchEvent(new StorageEvent('storage', { key: commKey, newValue: JSON.stringify(next) }));
+      try { window.dispatchEvent(new CustomEvent('studentCommunicationsUpdated', { detail: { action: 'created', id: entry.id } })); } catch {}
       save(items.map(s => s.id === it.id ? { ...s, shared: true } : s));
-      alert(translate('slidesSharedSuccess') || 'Presentación compartida con la sección');
+      // Toast en esquina inferior derecha, se cierra a los 3 segundos
+      const targetLabel = it.sectionId ? (resolveSectionLabel(it.sectionId) || resolveCourseLabel(it.courseId)) : resolveCourseLabel(it.courseId);
+      toast({
+        title: translate('slidesSharedSuccess') || (language === 'en' ? 'Presentation shared' : 'Presentación compartida'),
+        description: targetLabel ? ((language === 'en' ? 'Sent to ' : 'Enviada a ') + targetLabel) : undefined,
+        duration: 3000,
+      });
     } catch (e) {
       console.error('[Slides] share error', e);
     }
@@ -677,7 +852,7 @@ export default function SlidesPage() {
 
         // Asegurar unicidad de fondo por diapositiva en el PPTX (evita repetir la misma imagen)
   const usedCanonUrls = new Set<string>();
-        const getUniqueBg = async (index: number, topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[], preResolvedUrl?: string | null) => {
+  const getUniqueBg = async (index: number, topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[], preResolvedUrl?: string | null) => {
           const tryOne = async (u?: string | null) => {
             if (!u) return { data: null as string | null, canon: '' };
             const canon = toDirectUrl(u) || u;
@@ -713,6 +888,15 @@ export default function SlidesPage() {
 
           return null;
         };
+
+        // Reservar explícitamente la portada si existe para no repetirla en el índice 1
+        try {
+          const t0 = (it.topic || it.title);
+          const curatedCover = resolveCuratedUrl(it.topic, it.subjectName, t0);
+          const coverUrl = curatedCover || (Array.isArray(previewBgPool) && previewBgPool[0] ? previewBgPool[0] : resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, t0, [it.topic || '', it.subjectName || '']));
+          const canon = toDirectUrl(coverUrl) || coverUrl;
+          if (canon) usedCanonUrls.add(canon);
+        } catch {}
 
         // Genera una miniatura distinta al fondo y distinta de otras ya usadas
         const getThumbImage = async (index: number, topic?: string, subjectName?: string, slideTitle?: string, slideContent?: string[]) => {
@@ -756,10 +940,10 @@ export default function SlidesPage() {
           try {
             if (isPreviewExport) {
               const coverUrl = (() => {
-                if (isAstronomy(it.topic, it.subjectName, title)) {
-                  // Priorizar una portada curada de astronomía
-                  return resolveIllustrationStaticUrl(it.topic, it.subjectName, title);
-                }
+                // 0) Curado por tema específico
+                const curated = resolveCuratedUrl(it.topic, it.subjectName, title);
+                if (curated) return curated;
+                // 1) Pool precargado
                 return (Array.isArray(previewBgPool) && previewBgPool[0])
                   ? previewBgPool[0]
                   : resolveIllustrationUrlByIndex(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || '']);
@@ -770,10 +954,9 @@ export default function SlidesPage() {
             if (!bgTitle) {
               // Fallback a la lógica previa (puede variar si no exportamos desde preview)
               const preResolvedCover = (Array.isArray(previewBgPool) && previewBgPool[0]) ? previewBgPool[0] : null;
-              // Si es astronomía, priorizar estático temático primero
-              if (isAstronomy(it.topic, it.subjectName, title)) {
-                bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || ''], resolveIllustrationStaticUrl(it.topic, it.subjectName, title));
-              }
+              // 0) Curado por tema si existe
+              const curated = resolveCuratedUrl(it.topic, it.subjectName, title);
+              if (curated) bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || ''], curated);
               if (!bgTitle) {
                 bgTitle = await getUniqueBg(0, it.topic, it.subjectName, title, [it.topic || '', it.subjectName || ''], preResolvedCover as any);
               }
@@ -818,7 +1001,8 @@ export default function SlidesPage() {
         // Portada: textos abajo (izquierda si profesor, derecha en otros casos)
         {
           const courseVal = resolveCourseLabel(it.courseId) || '';
-          const subjectVal = it.subjectName || '';
+          const subjectValRaw = it.subjectName || '';
+          const subjectVal = language === 'en' ? toEnglishSubjectName(subjectValRaw) : subjectValRaw;
           const isTeacher = String(user?.role || '').toLowerCase() === 'teacher';
           const teacherPrefix = (language === 'en' ? 'Teacher' : 'Profesor');
           const teacherName = (user?.displayName || user?.username || '—');
@@ -875,15 +1059,17 @@ export default function SlidesPage() {
               let bgDataUrl: string | null = null;
               try {
                 if (isPreviewExport) {
+                  const curated = resolveCuratedUrl(it.topic, it.subjectName, slide.title) || resolveCuratedUrl(it.topic, it.subjectName, (slide.content || []).join(' '));
                   const chosen = (Array.isArray(previewBgChosen) && previewBgChosen[idx]) ? previewBgChosen[idx]
-                    : ((slide as any).imageUrl || (Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, slide.title, slide.content)));
+                    : (curated || (slide as any).imageUrl || (Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : resolveIllustrationUrlByIndex(idx + 1, it.topic, it.subjectName, slide.title, slide.content)));
                   const data = chosen ? await toDataUrl(chosen) : null;
                   if (data) bgDataUrl = data;
                 }
                 if (!bgDataUrl) {
                   // Fallback a la lógica previa con unicidad
+                  const curated = resolveCuratedUrl(it.topic, it.subjectName, slide.title) || resolveCuratedUrl(it.topic, it.subjectName, (slide.content || []).join(' '));
                   const poolUrl = Array.isArray(previewBgPool) && previewBgPool[idx + 1] ? previewBgPool[idx + 1] : undefined;
-                  bgDataUrl = await getUniqueBg(idx + 1, it.topic, it.subjectName, slide.title, slide.content, ((slide as any).imageUrl || poolUrl) as any);
+                  bgDataUrl = await getUniqueBg(idx + 1, it.topic, it.subjectName, slide.title, slide.content, (curated || (slide as any).imageUrl || poolUrl) as any);
                 }
                 if (bgDataUrl) {
                   const asData = toPptxData(bgDataUrl);
@@ -991,7 +1177,7 @@ export default function SlidesPage() {
           }
         }
         
-        const fileName = `${(title || 'presentacion').replace(/[^a-z0-9\-_]+/gi,'_')}.pptx`;
+  const fileName = `${(title || (language === 'en' ? 'presentation' : 'presentacion')).replace(/[^a-z0-9\-_]+/gi,'_')}.pptx`;
         await pptx.writeFile({ fileName });
         
       } else if (format === 'pdf') {
@@ -1135,7 +1321,7 @@ export default function SlidesPage() {
           }
         }
         
-        const fileName = `${(title || 'presentacion').replace(/[^a-z0-9\-_]+/gi,'_')}.pdf`;
+  const fileName = `${(title || (language === 'en' ? 'presentation' : 'presentacion')).replace(/[^a-z0-9\-_]+/gi,'_')}.pdf`;
         doc.save(fileName);
       }
       
@@ -1634,7 +1820,7 @@ export default function SlidesPage() {
     setPreviewTheme(String(it.designTheme || 'professional'));
     setPreviewStyle(String(it.designStyle || 'accents'));
     setPreviewDesignOnly(it.useDesignOnly !== false);
-  setPreviewSelectedCourseId(String(it.courseId || ''));
+  setPreviewSelectedSectionId(String(it.sectionId || ''));
     // Intentar precargar un pool de imágenes para miniaturas y fondos
     try {
       const len = Math.max(1, (it.slides?.length || Number(it.slideCount || 10)) + 1);
@@ -1662,6 +1848,18 @@ export default function SlidesPage() {
       }
       const pool = Array.isArray(previewBgPool) ? previewBgPool : [];
       const used = new Set<string>();
+      // Reservar la imagen utilizada en la portada para asegurar unicidad con la diapositiva 1
+      try {
+        const curated0 = resolveCuratedUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic);
+        const coverPrimary = toDirectUrl(curated0 || (pool[0] || resolveIllustrationUrlByIndex(
+          0,
+          previewMeta.topic,
+          previewMeta.subjectName,
+          previewMeta.topic,
+          [previewMeta.topic || '', previewMeta.subjectName || '']
+        )));
+        if (coverPrimary) used.add(coverPrimary);
+      } catch {}
   const chosen: string[] = [];
   const thumbs: string[] = [];
       for (let idx = 0; idx < previewSlides.length; idx++) {
@@ -1768,27 +1966,31 @@ export default function SlidesPage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Selección de Curso */}
+              {/* Selección de Curso-Sección */}
               <div className="space-y-3">
                 <label className="text-sm font-medium flex items-center gap-2">
                   <div className="w-2 h-2 rounded-full bg-blue-500"></div>
-                  {translate('slidesCourseLabel') || 'Curso'}
+                  {tr('slidesCourseSectionLabel', 'Curso - Sección', 'Course - Section')}
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  {(assignedCourses.length > 0 ? assignedCourses : courses).map((c:any) => {
-                    const active = String(draft.courseId||'') === String(c.id);
+                  {(assignedSections.length > 0 ? assignedSections : sections).map((s:any) => {
+                    const active = String(draft.sectionId||'') === String(s.id);
+                    const label = (() => {
+                      const course = courses.find((c:any)=> String(c.id)===String(s.courseId));
+                      return `${course?.name || ''} ${s.name || s.sectionName || ''}`.trim();
+                    })();
                     return (
                       <button
-                        key={c.id}
+                        key={s.id}
                         type="button"
-                        onClick={() => setDraft((d:any)=> ({ ...d, courseId: c.id, subjectId: '' }))}
+                        onClick={() => setDraft((d:any)=> ({ ...d, sectionId: s.id, courseId: s.courseId, subjectId: '' }))}
                         className={`px-4 py-2 rounded-xl border-2 text-sm font-medium transition-all transform hover:scale-105 ${
                           active 
                             ? 'bg-gradient-to-r from-lime-100 to-green-100 text-lime-800 border-lime-300 shadow-lg' 
                             : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-200 hover:border-gray-300'
                         }`}
                       >
-                        {c.name}
+                        {label}
                       </button>
                     );
                   })}
@@ -1796,7 +1998,7 @@ export default function SlidesPage() {
               </div>
 
               {/* Selección de Asignatura */}
-              {!!draft.courseId && (
+              {!!draft.sectionId && (
                 <div className="space-y-3">
                   <label className="text-sm font-medium flex items-center gap-2">
                     <div className="w-2 h-2 rounded-full bg-purple-500"></div>
@@ -1804,7 +2006,7 @@ export default function SlidesPage() {
                   </label>
                   <div className="flex flex-wrap gap-2">
                     {(() => {
-                      const list = assignedSubjectsByCourse[draft.courseId] || [];
+                      const list = assignedSubjectsBySection[draft.sectionId] || assignedSubjectsByCourse[draft.courseId] || [];
                       const unique: Array<{ id: string; name: string }> = [];
                       const seen = new Set<string>();
                       list.forEach(s => { const k = s.id || s.name; if (k && !seen.has(k)) { seen.add(k); unique.push(s); } });
@@ -1933,7 +2135,7 @@ export default function SlidesPage() {
         onChange={(e)=> { setAutoImages(e.target.checked); setDesignOnly(!e.target.checked); }}
               />
               <label htmlFor="auto-images" className="text-sm text-gray-700 dark:text-zinc-200">
-        Agregar Imagenes Automaticamente
+                  {tr('slidesAutoImages', 'Agregar Imágenes automáticamente', 'Add images automatically')}
               </label>
             </div>
           </div>
@@ -1955,7 +2157,7 @@ export default function SlidesPage() {
           </div>
         </div>
         {(() => {
-          const canGenerate = Boolean(draft.courseId && draft.subjectId && String(draft.topic||'').trim());
+          const canGenerate = Boolean(draft.sectionId && draft.courseId && draft.subjectId && String(draft.topic||'').trim());
           return (
             <div className="space-y-3 flex flex-col items-center">
               <Button
@@ -1990,11 +2192,11 @@ export default function SlidesPage() {
           <div className="w-full bg-gray-200 dark:bg-zinc-800 rounded-full h-6 overflow-hidden relative">
                     <div
                       className="bg-gradient-to-r from-blue-500 to-green-500 h-full rounded-full transition-all duration-500"
-                      style={{ width: `${generationProgress}%` }}
+                      style={{ width: `${Math.min(100, Math.max(0, generationProgress))}%` }}
                     />
                     <div className="absolute inset-0 flex items-center justify-center">
-            <span className="text-sm font-semibold text-white drop-shadow-sm">
-                        {Math.round(generationProgress)}%
+            <span className={`text-sm font-semibold ${generationProgress < 45 ? 'text-gray-700 dark:text-white' : 'text-white drop-shadow-sm'}`}>
+                        {Math.min(100, Math.round(generationProgress))}%
                       </span>
                     </div>
                   </div>
@@ -2017,7 +2219,7 @@ export default function SlidesPage() {
               <div key={it.id} className="flex items-center justify-between gap-3 py-2">
                 <div className="min-w-0">
                   <div className="font-medium truncate">{it.title}</div>
-                  <div className="text-xs text-muted-foreground truncate">{translate('slidesLabelCourse') || 'Curso'}: {resolveCourseLabel(it.courseId)}</div>
+                  <div className="text-xs text-muted-foreground truncate">{translate('slidesLabelCourse') || 'Curso'}: {it.sectionId ? resolveCourseLabel(resolveCourseFromSection(it.sectionId)) : resolveCourseLabel(it.courseId)}</div>
                   <div className="text-xs text-muted-foreground truncate">{translate('slidesLabelSubject')}: {it.subjectName}</div>
                   <div className="text-xs text-muted-foreground truncate">{translate('slidesCreatedAt')}: {formatDateTime(it.createdAt)}</div>
                 </div>
@@ -2041,6 +2243,7 @@ export default function SlidesPage() {
                     onClick={() => {
                       setEditDraft({
                         courseId: it.courseId,
+                        sectionId: it.sectionId,
                         subjectId: it.subjectId,
                         topic: it.topic,
                         slideCount: it.slideCount,
@@ -2096,29 +2299,33 @@ export default function SlidesPage() {
             <div className="text-xs text-muted-foreground mb-3">{translate('slidesEditHint') || 'Actualice los datos y guarde.'}</div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
               <div>
-                <label className="text-xs block mb-2">{translate('slidesCourseLabel') || 'Curso'}</label>
+                <label className="text-xs block mb-2">{tr('slidesCourseSectionLabel', 'Curso - Sección', 'Course - Section')}</label>
                 <div className="flex flex-wrap gap-2">
-                  {(assignedCourses.length > 0 ? assignedCourses : courses).map((c:any) => {
-                    const active = String(editDraft?.courseId||'') === String(c.id);
+                  {(assignedSections.length > 0 ? assignedSections : sections).map((s:any) => {
+                    const active = String(editDraft?.sectionId||'') === String(s.id);
+                    const label = (() => {
+                      const course = courses.find((c:any)=> String(c.id)===String(s.courseId));
+                      return `${course?.name || ''} ${s.name || s.sectionName || ''}`.trim();
+                    })();
                     return (
                       <button
-                        key={c.id}
+                        key={s.id}
                         type="button"
-                        onClick={() => setEditDraft((d:any)=> ({ ...d, courseId: c.id, subjectId: '' }))}
+                        onClick={() => setEditDraft((d:any)=> ({ ...d, sectionId: s.id, courseId: s.courseId, subjectId: '' }))}
                         className={`px-3 py-1 rounded-full border text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 ${active ? 'bg-lime-100 text-lime-800 border-lime-300 dark:bg-lime-900/30 dark:text-lime-200 dark:border-lime-700' : 'bg-background text-foreground border-gray-300 dark:border-gray-700'} hover:border-lime-400 hover:text-lime-700 focus-visible:ring-lime-500`}
                         aria-pressed={active}
                       >
-                        {c.name}
+                        {label}
                       </button>
                     );
                   })}
                 </div>
               </div>
-              {!!editDraft?.courseId && (
+              {!!editDraft?.sectionId && (
                 <div>
                   <label className="text-xs block mb-2">{translate('slidesSubjectLabel') || 'Asignatura'}</label>
                   <div className="flex flex-wrap gap-2">
-                    {(assignedSubjectsByCourse[editDraft.courseId] || []).map((s:any) => {
+                    {(assignedSubjectsBySection[editDraft.sectionId] || assignedSubjectsByCourse[editDraft.courseId] || []).map((s:any) => {
                       const sid = String(s.id || s.name);
                       const active = String(editDraft?.subjectId||'') === sid;
                       return (
@@ -2142,11 +2349,19 @@ export default function SlidesPage() {
               </div>
               <div>
                 <label className="text-xs block mb-1">{translate('slidesSlidesCountLabel') || 'Cantidad de diapositivas'}</label>
-                <select className="w-full md:w-40 border rounded px-2 py-1 text-sm" value={editDraft?.slideCount || 10} onChange={e=> setEditDraft((d:any)=> ({...d, slideCount: Number(e.target.value) }))}>
-                  {[5, 10, 15, 20, 25, 30].map(count => (
-                    <option key={count} value={count}>{count} {translate('slidesSlidesUnit') || 'diapositivas'}</option>
-                  ))}
-                </select>
+                <div className="relative inline-block">
+                  <select
+                    aria-label={translate('slidesSlidesCountLabel') || 'Cantidad de diapositivas'}
+                    className="no-chevron appearance-none w-44 md:w-48 h-9 border rounded-md pl-3 pr-8 text-sm bg-white text-gray-800 border-gray-300 shadow-sm focus:outline-none focus:ring-2 focus:ring-lime-500 focus:border-lime-500 dark:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-600"
+                    value={editDraft?.slideCount || 10}
+                    onChange={e=> setEditDraft((d:any)=> ({...d, slideCount: Number(e.target.value) }))}
+                  >
+                    {[5, 10, 15, 20, 25, 30].map(count => (
+                      <option key={count} value={count}>{count} {translate('slidesSlidesUnit') || 'diapositivas'}</option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 size-4 text-gray-500 dark:text-zinc-400" />
+                </div>
               </div>
               {/* Selector de estilo y opción de solo diseño */}
         <div className="mt-2">
@@ -2184,6 +2399,7 @@ export default function SlidesPage() {
                   onChange={(e)=> setEditDraft((d:any)=> ({ ...d, useDesignOnly: !e.target.checked }))}
                 />
                 <label htmlFor="edit-auto-images" className="text-xs">Agregar Imagenes Automaticamente</label>
+                <label htmlFor="edit-auto-images" className="text-xs">{tr('slidesAutoImages', 'Agregar Imágenes automáticamente', 'Add images automatically')}</label>
               </div>
             </div>
             <div className="flex justify-end gap-2">
@@ -2201,7 +2417,7 @@ export default function SlidesPage() {
                 className="p-2 text-lime-600 hover:text-lime-700 focus-visible:ring-2 focus-visible:ring-lime-500 border-lime-300 hover:border-lime-400 disabled:opacity-60"
                 disabled={isSavingEdit}
                 onClick={async () => {
-                  if (!editDraft?.courseId || !editDraft?.subjectId) { alert(translate('slidesSelectAllBeforeCreate') || 'Complete los campos'); return; }
+                  if (!editDraft?.sectionId || !editDraft?.courseId || !editDraft?.subjectId) { alert(tr('slidesSelectAllBeforeCreate', 'Complete curso-sección, asignatura y tema.', 'Complete course-section, subject and topic.')); return; }
                   const subjName = resolveSubjectName(editDraft.subjectId);
                   const original = items.find(it => it.id === editingId);
                   const newCount = Number(editDraft.slideCount || 10);
@@ -2223,7 +2439,7 @@ export default function SlidesPage() {
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                           topic: editDraft.topic,
-                          subject: subjName,
+                          subject: (language === 'en' ? toEnglishSubjectName(subjName) : subjName),
                           slideCount: newCount,
                           language: (language === 'en' ? 'en' : 'es')
                         })
@@ -2255,9 +2471,23 @@ export default function SlidesPage() {
                     }
                   }
 
+                  const patchedItem: SlideItem | null = original ? {
+                    ...original,
+                    courseId: editDraft.courseId,
+                    sectionId: editDraft.sectionId,
+                    subjectId: editDraft.subjectId,
+                    subjectName: subjName,
+                    topic: editDraft.topic,
+                    slideCount: newCount,
+                    designStyle: String(editDraft.designStyle || 'accents'),
+                    useDesignOnly: Boolean(editDraft.useDesignOnly),
+                    slides: updatedSlides
+                  } as SlideItem : null;
+
                   const next = items.map(it => it.id === editingId ? {
                     ...it,
                     courseId: editDraft.courseId,
+                    sectionId: editDraft.sectionId,
                     subjectId: editDraft.subjectId,
                     subjectName: subjName,
                     topic: editDraft.topic,
@@ -2268,8 +2498,15 @@ export default function SlidesPage() {
                   } : it);
                   save(next);
                   setIsSavingEdit(false);
+                  const currentEditingId = editingId; // preservar antes de limpiar estado
                   setEditingId(null);
                   setEditDraft(null);
+                  try {
+                    const justUpdated = patchedItem || next.find(it => it.id === currentEditingId);
+                    if (justUpdated) {
+                      await openPreview(justUpdated as SlideItem);
+                    }
+                  } catch {}
                 }}
                 title={tr('updateButton', 'Actualizar', 'Update')}
                 aria-label={tr('updateButton', 'Actualizar', 'Update')}
@@ -2321,10 +2558,10 @@ export default function SlidesPage() {
           <div className="bg-background rounded-lg max-w-4xl max-h-[90vh] w-full mx-4 flex flex-col dark:bg-zinc-950 dark:text-zinc-100">
             {/* Modal Header */}
             <div className="flex items-center justify-between p-4 border-b dark:border-zinc-800">
-              <h3 className="text-lg font-semibold dark:text-zinc-100">{translate('slidesPreviewTitle') || 'Vista Previa de Diapositivas'}</h3>
+              <h3 className="text-lg font-semibold dark:text-zinc-100">{tr('slidesPreviewTitle', 'Vista Previa de Diapositivas', 'Slides Preview')}</h3>
               <div className="flex items-center gap-3">
                 <span className="text-sm text-gray-500 dark:text-zinc-400">
-                  {currentSlideIndex + 1} {translate('slidesOf') || 'de'} {(Array.isArray(previewSlides) ? previewSlides.length : 0) + 1}
+                  {currentSlideIndex + 1} {tr('slidesOf', 'de', 'of')} {(Array.isArray(previewSlides) ? previewSlides.length : 0) + 1}
                 </span>
                 <label className="flex items-center gap-2 text-xs text-gray-600 dark:text-zinc-300">
                   <input
@@ -2333,7 +2570,7 @@ export default function SlidesPage() {
                     checked={!previewDesignOnly}
                     onChange={(e)=> setPreviewDesignOnly(!e.target.checked)}
                   />
-                  Agregar Imagenes Automaticamente
+                  {tr('slidesAutoImages', 'Agregar Imágenes automáticamente', 'Add images automatically')}
                 </label>
                 <Button
                   variant="outline"
@@ -2364,22 +2601,25 @@ export default function SlidesPage() {
                       style={{
                         backgroundImage: previewDesignOnly ? 'none' : (() => {
                           if (isCover) {
-                            // Priorizar portada curada para astronomía
-                            const curated = isAstronomy(previewMeta.topic, previewMeta.subjectName, previewMeta.topic)
-                              ? toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic))
-                              : '';
+                            // Priorizar portada curada por tema
+                            const curated0 = resolveCuratedUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic);
+                            const curated = curated0 ? toDirectUrl(curated0) : '';
                             const primary = curated || (pool[0] ? toDirectUrl(pool[0]) : toDirectUrl(resolveIllustrationUrlByIndex(0, previewMeta.topic, previewMeta.subjectName, previewMeta.topic, [previewMeta.topic || '', previewMeta.subjectName || ''])));
                             const fallback = toDirectUrl(resolveIllustrationStaticUrl(previewMeta.topic, previewMeta.subjectName, previewMeta.topic));
                             return `url("${primary}") , url("${fallback}")`;
                           }
                           const chosen = Array.isArray(previewBgChosen) ? previewBgChosen[contentIndex] : undefined;
-                          const computed = toDirectUrl((s as any)?.imageUrl) || (pool[contentIndex + 1] ? toDirectUrl(pool[contentIndex + 1]) : toDirectUrl(resolveIllustrationUrlByIndex(
+                          const computed = (() => {
+                            const cur = resolveCuratedUrl(previewMeta.topic, previewMeta.subjectName, (s as any)?.title) || resolveCuratedUrl(previewMeta.topic, previewMeta.subjectName, ((s as any)?.content || []).join(' '));
+                            if (cur) return toDirectUrl(cur);
+                            return toDirectUrl((s as any)?.imageUrl) || (pool[contentIndex + 1] ? toDirectUrl(pool[contentIndex + 1]) : toDirectUrl(resolveIllustrationUrlByIndex(
                             contentIndex + 1,
                             previewMeta.topic,
                             previewMeta.subjectName,
                             (s as any)?.title,
                             (s as any)?.content
                           )));
+                          })();
                           const bgUrl = chosen || computed;
                           const fallback = toDirectUrl(resolveIllustrationStaticUrl(
                             previewMeta.topic,
@@ -2434,8 +2674,8 @@ export default function SlidesPage() {
                               return (
                                 <div className={`absolute bottom-0 ${outerPos} p-6 w-full`}>
                                   {(() => {
-                                    const courseVal = resolveCourseLabel(previewSelectedCourseId);
-                                    const subjectVal = previewMeta.subjectName || '';
+                                    const courseVal = resolveCourseLabel(resolveCourseFromSection(previewSelectedSectionId));
+                                    const subjectVal = language === 'en' ? toEnglishSubjectName(previewMeta.subjectName) : (previewMeta.subjectName || '');
                                     return (
                                       <div className={`max-w-[75%] ${innerSide} p-4 rounded-md ${previewTheme === 'elegant' ? 'bg-white/70 dark:bg-black/60 backdrop-blur-sm shadow-lg ring-1 ring-white/10 dark:ring-white/20' : ''}`}>
                                         <h2 className={`text-4xl font-bold ${designThemes[previewTheme]?.title || 'text-blue-900'}`}>
@@ -2488,7 +2728,7 @@ export default function SlidesPage() {
               
               {/* Slide Navigation */}
               <div className="w-64 border-l bg-gray-50 p-4 overflow-y-auto dark:bg-zinc-900 dark:border-zinc-800">
-                <h4 className="font-medium mb-3 text-sm dark:text-zinc-300">{translate('slidesSidebarTitle') || 'Diapositivas'}</h4>
+                <h4 className="font-medium mb-3 text-sm dark:text-zinc-300">{tr('slidesSidebarTitle', 'Diapositivas', 'Slides')}</h4>
                 <div className="space-y-2">
                   {/* Portada */}
                   <button
@@ -2530,7 +2770,7 @@ export default function SlidesPage() {
                                 <div className="text-[8px] leading-[9px] text-white font-medium truncate">{previewMeta.topic}</div>
                               )}
                               <div className="text-[7px] leading-[8px] text-white/90 truncate">
-                                {`${resolveCourseLabel(previewSelectedCourseId) || ''}${previewMeta?.subjectName ? ` • ${previewMeta.subjectName}` : ''}`}
+                                {`${resolveCourseLabel(resolveCourseFromSection(previewSelectedSectionId)) || ''}${previewMeta?.subjectName ? ` • ${previewMeta.subjectName}` : ''}`}
                               </div>
                               <div className="text-[7px] leading-[8px] text-white/80 truncate">
                                 {(language === 'en' ? 'Teacher' : 'Prof')}: {user?.displayName || user?.username || ''}
@@ -2541,15 +2781,16 @@ export default function SlidesPage() {
                       </div>
                       <div className="min-w-0">
                         <div className="font-medium truncate">Portada</div>
+                        <div className="font-medium truncate">{tr('slidesCover', 'Portada', 'Cover')}</div>
                         <div className="mt-1 text-[11px] leading-tight text-gray-600 dark:text-zinc-300 space-y-0.5">
                           {!!(previewMeta?.topic) && (
                             <div className="truncate">{previewMeta.topic}</div>
                           )}
-                          {!!(resolveCourseLabel(previewSelectedCourseId)) && (
-                            <div className="truncate">{resolveCourseLabel(previewSelectedCourseId)}</div>
+                          {!!(resolveCourseLabel(resolveCourseFromSection(previewSelectedSectionId))) && (
+                            <div className="truncate">{resolveCourseLabel(resolveCourseFromSection(previewSelectedSectionId))}</div>
                           )}
                           {!!(previewMeta?.subjectName) && (
-                            <div className="truncate">{previewMeta.subjectName}</div>
+                            <div className="truncate">{language === 'en' ? toEnglishSubjectName(previewMeta.subjectName) : previewMeta.subjectName}</div>
                           )}
                           <div className="truncate">
                             {(language === 'en' ? 'Teacher' : 'Profesor')}: {user?.displayName || user?.username || ''}
@@ -2625,7 +2866,7 @@ export default function SlidesPage() {
                   disabled={currentSlideIndex === 0}
                   className="text-gray-700 border-gray-300 hover:text-gray-800 hover:border-gray-400 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-gray-400 disabled:opacity-50 dark:text-zinc-200 dark:border-zinc-700 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
                 >
-                  ← {translate('slidesPrev') || 'Anterior'}
+                  ← {tr('slidesPrev', 'Anterior', 'Previous')}
                 </Button>
                 <Button
                   variant="outline"
@@ -2637,7 +2878,7 @@ export default function SlidesPage() {
                   disabled={(() => { const total = (Array.isArray(previewSlides) ? previewSlides.length : 0) + 1; return currentSlideIndex === total - 1; })()}
                   className="text-gray-700 border-gray-300 hover:text-gray-800 hover:border-gray-400 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-gray-400 disabled:opacity-50 dark:text-zinc-200 dark:border-zinc-700 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
                 >
-                  {translate('slidesNext') || 'Siguiente'} →
+                  {tr('slidesNext', 'Siguiente', 'Next')} →
                 </Button>
                 </div>
               </div>
@@ -2648,7 +2889,8 @@ export default function SlidesPage() {
                       id: `preview_${Date.now()}`,
                       title: previewMeta.topic || translate('slidesUntitled') || 'Presentación',
                       createdAt: Date.now(),
-                      courseId: previewSelectedCourseId,
+                      courseId: resolveCourseFromSection(previewSelectedSectionId),
+                      sectionId: previewSelectedSectionId,
                       subjectId: undefined,
                       subjectName: previewMeta.subjectName,
                       topic: previewMeta.topic,
@@ -2663,8 +2905,8 @@ export default function SlidesPage() {
                     handleDownload(tempItem, 'pptx');
                   }}
                   className="bg-lime-600 text-white hover:bg-lime-700 focus-visible:ring-2 focus-visible:ring-lime-500 px-3 py-2"
-                  title={translate('slidesBtnDownload') || 'Descargar PPTX'}
-                  aria-label={translate('slidesBtnDownload') || 'Descargar PPTX'}
+                  title={tr('slidesBtnDownload', 'Descargar PPTX', 'Download PPTX')}
+                  aria-label={tr('slidesBtnDownload', 'Descargar PPTX', 'Download PPTX')}
                 >
                   <Download className="w-4 h-4" />
                 </Button>

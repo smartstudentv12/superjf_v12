@@ -45,6 +45,10 @@ export default function Configuration() {
   const [showResetDialog, setShowResetDialog] = useState(false);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showCreateUserDialog, setShowCreateUserDialog] = useState(false);
+  // Nuevo: confirmación de importación dentro del proyecto (no Chrome)
+  const [showImportConfirmDialog, setShowImportConfirmDialog] = useState(false);
+  const [pendingImportData, setPendingImportData] = useState<any | null>(null);
+  const [pendingImportInput, setPendingImportInput] = useState<HTMLInputElement | null>(null);
   const [refreshUsers, setRefreshUsers] = useState(0); // State to trigger user list refresh
 
   // Form state for creating new user
@@ -504,6 +508,223 @@ export default function Configuration() {
     }
   };
 
+  // Extraer lógica principal de importación para reutilizarla desde el modal
+  const performImport = (importedData: any, inputEl?: HTMLInputElement | null) => {
+    try {
+      console.log('📥 [IMPORTACIÓN] Aplicando datos importados (modal del proyecto)...');
+
+      // 1) Intentar flujo avanzado si está disponible
+      if (typeof window.importarDesdeAdmin === 'function' && inputEl) {
+        console.log('📦 [IMPORTACIÓN AVANZADA] Usando importarDesdeAdmin(input)');
+        window.importarDesdeAdmin(inputEl);
+        return;
+      }
+
+      // 2) Crear respaldo antes de importar
+      console.log('💾 [RESPALDO] Creando respaldo de seguridad...');
+      const respaldoSeguridad = {
+        timestamp: new Date().toISOString(),
+        'smart-student-users': JSON.parse(localStorage.getItem('smart-student-users') || '[]'),
+        'smart-student-student-assignments': JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]'),
+        'smart-student-teacher-assignments': JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]'),
+        'smart-student-semesters': JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'),
+        'calendarConfigs': (function() {
+          const out: Record<string, any> = {};
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith('admin-calendar-')) {
+                const raw = localStorage.getItem(k);
+                if (!raw) continue;
+                const year = k.replace('admin-calendar-', '');
+                try { out[year] = JSON.parse(raw); } catch { out[year] = raw; }
+              }
+            }
+          } catch {}
+          return out;
+        })()
+      };
+      localStorage.setItem('smart-student-backup-importacion', JSON.stringify(respaldoSeguridad));
+
+      // 3) Importar colecciones base
+      LocalStorageManager.setCourses(importedData.courses || []);
+      LocalStorageManager.setSections(importedData.sections || []);
+      LocalStorageManager.setSubjects(importedData.subjects || []);
+      LocalStorageManager.setStudents(importedData.students || []);
+      LocalStorageManager.setTeachers(importedData.teachers || []);
+      LocalStorageManager.setAssignments(importedData.assignments || []);
+
+      // Config
+      if (importedData.config) {
+        LocalStorageManager.setConfig(importedData.config);
+        setConfig({ ...config, ...importedData.config });
+      }
+
+      // Calendario admin
+      if (importedData.calendarConfigs && typeof importedData.calendarConfigs === 'object') {
+        console.log('📅 [CALENDARIO] Restaurando configuraciones de calendario admin por año...');
+        try {
+          let restoredCount = 0;
+          Object.entries(importedData.calendarConfigs).forEach(([year, cfg]) => {
+            try {
+              const y = String(year).trim();
+              if (!/^[0-9]{4}$/.test(y)) return;
+              const key = `admin-calendar-${y}`;
+              const value = typeof cfg === 'string' ? cfg : JSON.stringify(cfg);
+              localStorage.setItem(key, value);
+              restoredCount++;
+            } catch (e) {
+              console.warn('No se pudo restaurar configuración de calendario para año', year, e);
+            }
+          });
+          console.log(`📅 [CALENDARIO] Años restaurados: ${restoredCount}`);
+        } catch (e) {
+          console.warn('Error restaurando configuraciones de calendario admin:', e);
+        }
+      }
+
+      // Semestres
+      const importedSemesters = importedData['smart-student-semesters'] || importedData.semesters;
+      if (importedSemesters) {
+        try {
+          localStorage.setItem('smart-student-semesters', JSON.stringify(importedSemesters));
+          console.log('📚 [SEMESTRES] Restaurados semestres académicos');
+        } catch (e) {
+          console.warn('No se pudieron restaurar los semestres académicos:', e);
+        }
+      }
+
+      // Administradores y asignaciones de profesores
+      if (importedData.administrators) {
+        localStorage.setItem('smart-student-administrators', JSON.stringify(importedData.administrators));
+      }
+      if (importedData.teacherAssignments) {
+        localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(importedData.teacherAssignments));
+      }
+
+      // Asignaciones de estudiantes
+      if (importedData.studentAssignments) {
+        localStorage.setItem('smart-student-student-assignments', JSON.stringify(importedData.studentAssignments));
+      }
+
+      // Colecciones adicionales
+      if (importedData.tasks) localStorage.setItem('smart-student-tasks', JSON.stringify(importedData.tasks));
+      if (importedData.taskComments) localStorage.setItem('smart-student-task-comments', JSON.stringify(importedData.taskComments));
+      if (importedData.taskNotifications) localStorage.setItem('smart-student-task-notifications', JSON.stringify(importedData.taskNotifications));
+      if (importedData.evaluations) localStorage.setItem('smart-student-evaluations', JSON.stringify(importedData.evaluations));
+      if (importedData.attendance) localStorage.setItem('smart-student-attendance', JSON.stringify(importedData.attendance));
+
+      // Pruebas y revisiones
+      if (importedData.testsByUser && typeof importedData.testsByUser === 'object') {
+        try {
+          Object.entries(importedData.testsByUser as Record<string, any[]>).forEach(([key, arr]) => {
+            if (!key || !Array.isArray(arr)) return;
+            if (key === 'smart-student-tests' || key.startsWith('smart-student-tests_')) {
+              localStorage.setItem(key, JSON.stringify(arr));
+            }
+          });
+        } catch (e) {
+          console.warn('No se pudieron restaurar las pruebas por usuario:', e);
+        }
+      }
+      if (importedData.testReviews && typeof importedData.testReviews === 'object') {
+        try {
+          Object.entries(importedData.testReviews as Record<string, any[]>).forEach(([key, arr]) => {
+            if (!key || !Array.isArray(arr)) return;
+            if (key.startsWith('smart-student-test-reviews_')) {
+              localStorage.setItem(key, JSON.stringify(arr));
+            }
+          });
+        } catch (e) {
+          console.warn('No se pudieron restaurar historiales de revisión:', e);
+        }
+      }
+
+      // Consolidar usuarios
+      if (importedData.users) {
+        const consolidatedUsers = [...(importedData.users || [])];
+        if (importedData.students) {
+          importedData.students.forEach((student: any) => {
+            const exists = consolidatedUsers.find((u: any) => u.username === student.username || u.name === student.name);
+            if (!exists) consolidatedUsers.push({ ...student, role: 'student' });
+          });
+        }
+        if (importedData.teachers) {
+          importedData.teachers.forEach((teacher: any) => {
+            const exists = consolidatedUsers.find((u: any) => u.username === teacher.username || u.name === teacher.name);
+            if (!exists) consolidatedUsers.push({ ...teacher, role: 'teacher' });
+          });
+        }
+        if (importedData.administrators) {
+          importedData.administrators.forEach((admin: any) => {
+            const exists = consolidatedUsers.find((u: any) => u.username === admin.username || u.name === admin.name);
+            if (!exists) consolidatedUsers.push({ ...admin, role: 'admin' });
+          });
+        }
+
+        const repairedUsers = consolidatedUsers.map((user: any, index: number) => ({
+          id: user.id || crypto.randomUUID(),
+          username: user.username || user.name || `imported_user_${Date.now()}_${index}`,
+          password: user.password || '1234',
+          role: user.role || 'student',
+          displayName: user.displayName || user.name || `Usuario Importado ${index + 1}`,
+          activeCourses: Array.isArray(user.activeCourses) ? user.activeCourses : (user.role === 'admin' ? [] : ['4to Básico']),
+          email: user.email || `${user.username || user.name || `user${index}`}@example.com`,
+          isActive: user.isActive !== undefined ? user.isActive : true,
+          createdAt: user.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          ...(user.name && { name: user.name }),
+          ...(user.assignedTeachers && { assignedTeachers: user.assignedTeachers }),
+          ...(user.teachingAssignments && { teachingAssignments: user.teachingAssignments }),
+          ...(user.uniqueCode && { uniqueCode: user.uniqueCode }),
+          ...(user.courseId && { courseId: user.courseId }),
+          ...(user.sectionId && { sectionId: user.sectionId }),
+          ...(user.selectedSubjects && { selectedSubjects: user.selectedSubjects }),
+          ...(user.assignedSections && { assignedSections: user.assignedSections }),
+          ...(user.subjects && { subjects: user.subjects }),
+          ...(user.section && { section: user.section })
+        }));
+        localStorage.setItem('smart-student-users', JSON.stringify(repairedUsers));
+      }
+
+      // Validación/corrección post-importación
+      console.log('🔍 [POST-IMPORTACIÓN] Ejecutando validación y corrección automática...');
+      setTimeout(() => {
+        const asignacionesEstudiantes = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
+        if (asignacionesEstudiantes.length === 0) {
+          if (typeof window.regenerarAsignacionesDinamicas === 'function') {
+            const resultado = window.regenerarAsignacionesDinamicas();
+            if (resultado.exito) {
+              toast({ title: 'Corrección aplicada', description: `Asignaciones de estudiantes corregidas automáticamente: ${resultado.asignacionesCreadas} asignaciones`, variant: 'default' });
+            }
+          } else {
+            aplicarCorreccionBasicaPostImportacion();
+          }
+        } else if (typeof window.validarAsignacionesManualmente === 'function') {
+          const validacion = window.validarAsignacionesManualmente();
+          if (!validacion.esValido && typeof window.regenerarAsignacionesDinamicas === 'function') {
+            window.regenerarAsignacionesDinamicas();
+          }
+        }
+      }, 2000);
+
+      toast({
+        title: translate('configImportSuccessTitle') || 'Importación exitosa',
+        description: 'Datos importados con asignaciones aplicadas automáticamente. Sistema validado y corregido.',
+        variant: 'default'
+      });
+
+      // Recargar para aplicar datos
+      setTimeout(() => { window.location.reload(); }, 3000);
+    } catch (error) {
+      toast({
+        title: translate('configImportErrorTitle') || 'Error en importación',
+        description: translate('configImportErrorDescription') || 'No se pudieron importar los datos. Verifica el formato del archivo.',
+        variant: 'destructive'
+      });
+    }
+  };
+
   const handleImportData = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -519,291 +740,10 @@ export default function Configuration() {
         if (!importedData.version || !importedData.courses) {
           throw new Error(translate('configInvalidFileFormat') || 'Formato de archivo inválido');
         }
-
-        // Confirm before importing
-        if (window.confirm(translate('configImportConfirm') || '¿Estás seguro de que quieres importar estos datos? Esto sobrescribirá todos los datos existentes.')) {
-          console.log('📥 [IMPORTACIÓN] Aplicando datos importados...');
-          
-          // ✅ PASO 1: Usar sistema de importación mejorada si está disponible
-          if (typeof window.importarDesdeAdmin === 'function') {
-            console.log('📦 [IMPORTACIÓN AVANZADA] Usando sistema mejorado de importación...');
-            window.importarDesdeAdmin(event.target);
-            return;
-          }
-          
-          // ✅ PASO 2: Crear respaldo antes de importar
-          console.log('💾 [RESPALDO] Creando respaldo de seguridad...');
-          const respaldoSeguridad = {
-            timestamp: new Date().toISOString(),
-            'smart-student-users': JSON.parse(localStorage.getItem('smart-student-users') || '[]'),
-            'smart-student-student-assignments': JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]'),
-            'smart-student-teacher-assignments': JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]'),
-            // Incluir semestres y calendarios también en respaldo
-            'smart-student-semesters': JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'),
-            'calendarConfigs': (function() {
-              const out: Record<string, any> = {};
-              try {
-                for (let i = 0; i < localStorage.length; i++) {
-                  const k = localStorage.key(i);
-                  if (k && k.startsWith('admin-calendar-')) {
-                    const raw = localStorage.getItem(k);
-                    if (!raw) continue;
-                    const year = k.replace('admin-calendar-', '');
-                    try { out[year] = JSON.parse(raw); } catch { out[year] = raw; }
-                  }
-                }
-              } catch {}
-              return out;
-            })()
-          };
-          localStorage.setItem('smart-student-backup-importacion', JSON.stringify(respaldoSeguridad));
-          
-          // Import basic data
-          LocalStorageManager.setCourses(importedData.courses || []);
-          LocalStorageManager.setSections(importedData.sections || []);
-          LocalStorageManager.setSubjects(importedData.subjects || []);
-          LocalStorageManager.setStudents(importedData.students || []);
-          LocalStorageManager.setTeachers(importedData.teachers || []);
-          LocalStorageManager.setAssignments(importedData.assignments || []);
-          
-          // Import configuration
-          if (importedData.config) {
-            LocalStorageManager.setConfig(importedData.config);
-            setConfig({ ...config, ...importedData.config });
-          }
-
-          // ✅ NUEVO: Importar configuraciones del Calendario Admin
-      if (importedData.calendarConfigs && typeof importedData.calendarConfigs === 'object') {
-            console.log('📅 [CALENDARIO] Restaurando configuraciones de calendario admin por año...');
-            try {
-        let restoredCount = 0;
-              Object.entries(importedData.calendarConfigs).forEach(([year, cfg]) => {
-                try {
-          const y = String(year).trim();
-          if (!/^[0-9]{4}$/.test(y)) return;
-          const key = `admin-calendar-${y}`;
-                  const value = typeof cfg === 'string' ? cfg : JSON.stringify(cfg);
-                  localStorage.setItem(key, value);
-          restoredCount++;
-                } catch (e) {
-                  console.warn('No se pudo restaurar configuración de calendario para año', year, e);
-                }
-              });
-        console.log(`📅 [CALENDARIO] Años restaurados: ${restoredCount}`);
-            } catch (e) {
-              console.warn('Error restaurando configuraciones de calendario admin:', e);
-            }
-          }
-
-      // ✅ NUEVO: Importar semestres académicos si existen (compatibilidad de claves)
-      const importedSemesters = importedData['smart-student-semesters'] || importedData.semesters;
-      if (importedSemesters) {
-            try {
-        localStorage.setItem('smart-student-semesters', JSON.stringify(importedSemesters));
-              console.log('📚 [SEMESTRES] Restaurados semestres académicos');
-            } catch (e) {
-              console.warn('No se pudieron restaurar los semestres académicos:', e);
-            }
-          }
-
-          // Import administrators (nuevo)
-          if (importedData.administrators) {
-            localStorage.setItem('smart-student-administrators', JSON.stringify(importedData.administrators));
-          }
-
-          // Import teacher assignments (nuevo)
-          if (importedData.teacherAssignments) {
-            localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(importedData.teacherAssignments));
-          }
-
-          // ✅ PASO 3: Importar asignaciones de estudiantes si existen
-          if (importedData.studentAssignments) {
-            console.log('🎯 [ASIGNACIONES] Aplicando asignaciones de estudiantes importadas...');
-            localStorage.setItem('smart-student-student-assignments', JSON.stringify(importedData.studentAssignments));
-          }
-
-          // ✅ NUEVO: Importar colecciones académicas adicionales si existen
-          if (importedData.tasks) {
-            console.log('📝 [TAREAS] Restaurando tareas...');
-            localStorage.setItem('smart-student-tasks', JSON.stringify(importedData.tasks));
-          }
-          if (importedData.taskComments) {
-            console.log('💬 [COMENTARIOS] Restaurando comentarios de tareas...');
-            localStorage.setItem('smart-student-task-comments', JSON.stringify(importedData.taskComments));
-          }
-          if (importedData.taskNotifications) {
-            console.log('🔔 [NOTIFICACIONES] Restaurando notificaciones de tareas...');
-            localStorage.setItem('smart-student-task-notifications', JSON.stringify(importedData.taskNotifications));
-          }
-          if (importedData.evaluations) {
-            console.log('🎓 [EVALUACIONES] Restaurando evaluaciones...');
-            localStorage.setItem('smart-student-evaluations', JSON.stringify(importedData.evaluations));
-          }
-          // ⛔ No importar resultados de evaluación (notas)
-          if (importedData.attendance) {
-            console.log('🗓️ [ASISTENCIA] Restaurando registros de asistencia...');
-            localStorage.setItem('smart-student-attendance', JSON.stringify(importedData.attendance));
-          }
-
-          // ✅ NUEVO: Importar pruebas por usuario, historiales y notas
-          if (importedData.testsByUser && typeof importedData.testsByUser === 'object') {
-            console.log('🧪 [PRUEBAS] Restaurando pruebas por usuario...');
-            try {
-              Object.entries(importedData.testsByUser as Record<string, any[]>).forEach(([key, arr]) => {
-                if (!key || !Array.isArray(arr)) return;
-                // Clave debe ser 'smart-student-tests' o 'smart-student-tests_<username>'
-                if (key === 'smart-student-tests' || key.startsWith('smart-student-tests_')) {
-                  localStorage.setItem(key, JSON.stringify(arr));
-                }
-              });
-            } catch (e) {
-              console.warn('No se pudieron restaurar las pruebas por usuario:', e);
-            }
-          }
-
-          if (importedData.testReviews && typeof importedData.testReviews === 'object') {
-            console.log('📜 [REVISIÓN PRUEBAS] Restaurando historiales de revisión...');
-            try {
-              Object.entries(importedData.testReviews as Record<string, any[]>).forEach(([key, arr]) => {
-                if (!key || !Array.isArray(arr)) return;
-                if (key.startsWith('smart-student-test-reviews_')) {
-                  localStorage.setItem(key, JSON.stringify(arr));
-                }
-              });
-            } catch (e) {
-              console.warn('No se pudieron restaurar historiales de revisión:', e);
-            }
-          }
-
-          // ⛔ No importar notas de pruebas
-
-          // ✅ MEJORAR IMPORTACIÓN: Consolidar todos los usuarios y garantizar campos completos
-          if (importedData.users) {
-            const consolidatedUsers = [...(importedData.users || [])];
-            
-            // Agregar usuarios de ubicaciones específicas si existen
-            if (importedData.students) {
-              importedData.students.forEach((student: any) => {
-                const exists = consolidatedUsers.find(u => u.username === student.username || u.name === student.name);
-                if (!exists) {
-                  consolidatedUsers.push({ ...student, role: 'student' });
-                }
-              });
-            }
-            
-            if (importedData.teachers) {
-              importedData.teachers.forEach((teacher: any) => {
-                const exists = consolidatedUsers.find(u => u.username === teacher.username || u.name === teacher.name);
-                if (!exists) {
-                  consolidatedUsers.push({ ...teacher, role: 'teacher' });
-                }
-              });
-            }
-            
-            if (importedData.administrators) {
-              importedData.administrators.forEach((admin: any) => {
-                const exists = consolidatedUsers.find(u => u.username === admin.username || u.name === admin.name);
-                if (!exists) {
-                  consolidatedUsers.push({ ...admin, role: 'admin' });
-                }
-              });
-            }
-
-            // Reparar y validar TODOS los usuarios consolidados
-            const repairedUsers = consolidatedUsers.map((user: any, index: number) => {
-              const repairedUser = {
-                // Campos obligatorios para login
-                id: user.id || crypto.randomUUID(),
-                username: user.username || user.name || `imported_user_${Date.now()}_${index}`,
-                password: user.password || '1234',
-                role: user.role || 'student',
-                displayName: user.displayName || user.name || `Usuario Importado ${index + 1}`,
-                activeCourses: Array.isArray(user.activeCourses) ? user.activeCourses : 
-                              (user.role === 'admin' ? [] : ['4to Básico']),
-                email: user.email || `${user.username || user.name || `user${index}`}@example.com`,
-                isActive: user.isActive !== undefined ? user.isActive : true,
-                createdAt: user.createdAt || new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-                
-                // Preservar campos adicionales
-                ...(user.name && { name: user.name }),
-                ...(user.assignedTeachers && { assignedTeachers: user.assignedTeachers }),
-                ...(user.teachingAssignments && { teachingAssignments: user.teachingAssignments }),
-                ...(user.uniqueCode && { uniqueCode: user.uniqueCode }),
-                ...(user.courseId && { courseId: user.courseId }),
-                ...(user.sectionId && { sectionId: user.sectionId }),
-                ...(user.selectedSubjects && { selectedSubjects: user.selectedSubjects }),
-                ...(user.assignedSections && { assignedSections: user.assignedSections }),
-                ...(user.subjects && { subjects: user.subjects }),
-                ...(user.section && { section: user.section })
-              };
-              
-              return repairedUser;
-            });
-            
-            console.log('🔧 [IMPORTACIÓN] Usuarios consolidados y reparados:', repairedUsers.length);
-            console.log('📊 [IMPORTACIÓN] Por roles:', {
-              admins: repairedUsers.filter(u => u.role === 'admin').length,
-              teachers: repairedUsers.filter(u => u.role === 'teacher').length,
-              students: repairedUsers.filter(u => u.role === 'student').length
-            });
-            
-            localStorage.setItem('smart-student-users', JSON.stringify(repairedUsers));
-          }
-
-          // ✅ PASO 4: Validación y corrección automática post-importación
-          console.log('🔍 [POST-IMPORTACIÓN] Ejecutando validación y corrección automática...');
-          
-          setTimeout(() => {
-            // Verificar si hay asignaciones de estudiantes
-            const asignacionesEstudiantes = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
-            
-            if (asignacionesEstudiantes.length === 0) {
-              console.log('⚠️ [POST-IMPORTACIÓN] No hay asignaciones de estudiantes, aplicando corrección automática...');
-              
-              // Aplicar corrección dinámica si está disponible
-              if (typeof window.regenerarAsignacionesDinamicas === 'function') {
-                const resultado = window.regenerarAsignacionesDinamicas();
-                if (resultado.exito) {
-                  console.log('✅ [POST-IMPORTACIÓN] Corrección automática aplicada exitosamente');
-                  toast({
-                    title: 'Corrección aplicada',
-                    description: `Asignaciones de estudiantes corregidas automáticamente: ${resultado.asignacionesCreadas} asignaciones`,
-                    variant: 'default'
-                  });
-                }
-              } else {
-                console.log('⚠️ [POST-IMPORTACIÓN] Sistema de corrección no disponible, aplicando corrección básica...');
-                // Aplicar corrección básica
-                aplicarCorreccionBasicaPostImportacion();
-              }
-            } else {
-              console.log('✅ [POST-IMPORTACIÓN] Asignaciones de estudiantes encontradas, validando...');
-              
-              // Validar consistencia si está disponible
-              if (typeof window.validarAsignacionesManualmente === 'function') {
-                const validacion = window.validarAsignacionesManualmente();
-                if (!validacion.esValido) {
-                  console.log('⚠️ [POST-IMPORTACIÓN] Inconsistencias detectadas, aplicando auto-reparación...');
-                  if (typeof window.regenerarAsignacionesDinamicas === 'function') {
-                    window.regenerarAsignacionesDinamicas();
-                  }
-                }
-              }
-            }
-          }, 2000);
-
-          toast({
-            title: translate('configImportSuccessTitle') || 'Importación exitosa',
-            description: 'Datos importados con asignaciones aplicadas automáticamente. Sistema validado y corregido.',
-            variant: 'default'
-          });
-
-          // Refresh page to reload data
-          setTimeout(() => {
-            window.location.reload();
-          }, 3000);
-        }
+        // Abrir modal del proyecto para confirmar
+        setPendingImportData(importedData);
+        setPendingImportInput(event.target as HTMLInputElement);
+        setShowImportConfirmDialog(true);
       } catch (error) {
         toast({
           title: translate('configImportErrorTitle') || 'Error en importación',
@@ -812,9 +752,9 @@ export default function Configuration() {
         });
       }
     };
-    
+
     reader.readAsText(file);
-    event.target.value = ''; // Reset input
+    // No limpiar aún: se limpiará al confirmar/cancelar en el modal
   };
 
   // ✅ NUEVA FUNCIÓN: Aplicar corrección básica post-importación
@@ -1824,6 +1764,50 @@ export default function Configuration() {
         availableSubjects={availableSubjects}
         refreshUsers={refreshUsers}
       />
+
+      {/* Modal de confirmación de importación (UI del proyecto) */}
+      <Dialog open={showImportConfirmDialog} onOpenChange={setShowImportConfirmDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {translate('configImportDataTitle') || 'Confirmar importación de datos'}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="p-4 bg-amber-50 dark:bg-amber-950 rounded-md text-sm">
+              {translate('configImportConfirm') || '¿Estás seguro de que quieres importar estos datos? Esto sobrescribirá todos los datos existentes.'}
+            </div>
+            <div className="flex gap-2 justify-end">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setShowImportConfirmDialog(false);
+                  setPendingImportData(null);
+                  if (pendingImportInput) pendingImportInput.value = '';
+                  setPendingImportInput(null);
+                }}
+              >
+                {translate('configCancelButton') || 'Cancelar'}
+              </Button>
+              <Button
+                className="bg-green-600 hover:bg-green-700"
+                onClick={() => {
+                  const data = pendingImportData;
+                  const inputEl = pendingImportInput;
+                  setShowImportConfirmDialog(false);
+                  setPendingImportData(null);
+                  setPendingImportInput(null);
+                  performImport(data, inputEl);
+                  // limpiar input si existe
+                  if (inputEl) inputEl.value = '';
+                }}
+              >
+                {translate('configConfirmImportButton') || 'Aceptar e importar'}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

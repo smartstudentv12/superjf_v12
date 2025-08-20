@@ -35,6 +35,19 @@ interface Communication {
   readBy: string[];
   // Marca de lectura por usuario (userId -> ISO timestamp)
   readAt?: Record<string, string>;
+  // Adjuntos opcionales (slides compartidos)
+  attachment?: {
+    type: 'slide';
+    slideId: string;
+    slide?: {
+      id: string;
+      title?: string;
+      topic?: string;
+      subjectName?: string;
+      slideCount?: number;
+  slides?: Array<{ title?: string; content?: string[]; imageUrl?: string }>;
+    };
+  };
 }
 
 interface Course {
@@ -1101,6 +1114,304 @@ export default function ComunicacionesPage() {
                       {selectedCommunication.content}
                     </div>
                   </div>
+                  {/* Descarga de PPTX si hay presentación adjunta */}
+                  {selectedCommunication.attachment?.type === 'slide' && (
+                    <div className="mt-6 p-4 rounded-lg border border-border bg-muted/30">
+                      <div className="flex items-start justify-between gap-4">
+                        <div>
+                          <p className="font-medium">{translate('attachments') || 'Archivos adjuntos'}</p>
+                          <p className="text-sm text-muted-foreground mt-1">
+                            PPTX • {(selectedCommunication.attachment.slide?.title || selectedCommunication.attachment.slideId)}
+                          </p>
+                        </div>
+                        <Button
+                          variant="default"
+                          onClick={async () => {
+                            try {
+                              const data = selectedCommunication.attachment?.slide;
+                              if (!data) return;
+                              const mod: any = await import('pptxgenjs');
+                              const PptxGen = mod.default || mod;
+                              const pptx = new PptxGen();
+                              pptx.company = 'Smart Student';
+                              pptx.author = (user?.displayName || user?.username || 'Teacher') as any;
+
+                              // Helpers para incrustar imágenes como dataURL (evita pérdida de fondos)
+                              const toDirectUrl = (u?: string | null) => {
+                                if (!u) return '';
+                                if (u.startsWith('data:')) return u;
+                                try {
+                                  const m = u.match(/\/api\/image-proxy\?u=(.*)$/);
+                                  if (m) return decodeURIComponent(m[1]);
+                                } catch {}
+                                return u;
+                              };
+                              const toDataUrl = async (url?: string | null): Promise<string | null> => {
+                                if (!url) return null;
+                                try {
+                                  if (url.startsWith('data:')) return url;
+                                  // 1) Intentar directo
+                                  const direct = toDirectUrl(url);
+                                  let res = await fetch(direct, { cache: 'no-store' } as RequestInit);
+                                  // 2) Si falla, intentar vía proxy interno
+                                  if (!res || !res.ok) {
+                                    const proxied = url.startsWith('/api/image-proxy') || url.startsWith('data:') ? url : `/api/image-proxy?u=${encodeURIComponent(direct)}`;
+                                    res = await fetch(proxied, { cache: 'no-store' } as RequestInit);
+                                    if (!res || !res.ok) return null;
+                                  }
+                                  const blob = await res.blob();
+                                  return await new Promise((resolve) => {
+                                    const reader = new FileReader();
+                                    reader.onloadend = () => resolve(String(reader.result || ''));
+                                    reader.readAsDataURL(blob);
+                                  });
+                                } catch {
+                                  return null;
+                                }
+                              };
+
+                              // Catálogo curado: priorizar fondos por tema/asignatura y garantizar variedad
+                              const normalizeAscii = (s?: string) => {
+                                try {
+                                  return String(s || '')
+                                    .normalize('NFD')
+                                    .replace(/\p{Diacritic}+/gu, '')
+                                    .replace(/[^\w\s-]+/g, ' ')
+                                    .replace(/\s+/g, ' ')
+                                    .trim()
+                                    .toLowerCase();
+                                } catch { return String(s || '').toLowerCase(); }
+                              };
+                              // Pools por tema (10+ imágenes por tema para evitar repeticiones)
+                              const CURATED_POOLS: Record<string, string[]> = {
+                                astronomy: [
+                                  'https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1462331940025-496dfbfc7564?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1444080748397-f442aa95c3e5?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1447433819943-74a20887a81e?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1457369804613-52c61a468e7d?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1442544213729-6a15f1611937?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1450849608880-6f787542c88a?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1473929737554-5b7f1825f1bb?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1496307042754-b4aa456c4a2d?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1472437774355-71ab6752b434?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                respiratory: [
+                                  'https://images.unsplash.com/photo-1588613259305-59989a937b23?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1530023367847-a683933f417e?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1588776814546-1ffcf47267ff?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1532938911079-1b06ac7ceec7?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                circulatory: [
+                                  'https://images.unsplash.com/photo-1530023367847-a683933f417e?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1530026405186-ed1f139313f8?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1582711647076-f9a27b0d0407?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                math: [
+                                  'https://images.unsplash.com/photo-1516321497487-e288fb19713f?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1523246191915-6ad8e0f8ff5f?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1532012197267-da84d127e765?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1462331940025-496dfbfc7564?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                history: [
+                                  'https://images.unsplash.com/photo-1548585742-1df49e7532a6?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1473181488821-2d23949a045a?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                language: [
+                                  'https://images.unsplash.com/photo-1519681393784-d120267933ba?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1455390582262-044cdead277a?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1516979187457-637abb4f9353?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                technology: [
+                                  'https://images.unsplash.com/photo-1518779578993-ec3579fee39f?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1504384308090-c894fdcc538d?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1504386106331-3e4e71712b38?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1498050108023-c5249f4df085?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                geography: [
+                                  'https://images.unsplash.com/photo-1502920917128-1aa500764cbd?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1469474968028-56623f02e42e?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1469474968028-56623f02e42e?q=80&w=1200&auto=format&fit=crop'
+                                ],
+                                general: [
+                                  'https://images.unsplash.com/photo-1524995997946-a1c2e315a42f?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1513258496099-48168024aec0?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1509062522246-3755977927d7?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1509062522246-3755977927d7?q=80&w=1200&auto=format&fit=crop',
+                                  'https://images.unsplash.com/photo-1522071820081-009f0129c71c?q=80&w=1200&auto=format&fit=crop'
+                                ]
+                              };
+
+                              const resolveTopicKey = (topic?: string, subjectName?: string, slideTitle?: string): string => {
+                                const txt = normalizeAscii(`${topic} ${subjectName} ${slideTitle}`);
+                                if (/(astronom|sistema\s*solar|planeta|galax|espacio|universe|space|nasa)/.test(txt)) return 'astronomy';
+                                if (/(respir|pulmon|oxigen|alveol|bronq|diafragm|traquea)/.test(txt)) return 'respiratory';
+                                if (/(circulator|corazon|cardio|sangre|arterias|venas)/.test(txt)) return 'circulatory';
+                                if (/(mate|algebra|geometr|aritm|calculo|funcion|probabil|estat)/.test(txt)) return 'math';
+                                if (/(historia|sociales|civiliz|revoluc|independenc|edad\s*media|antigua)/.test(txt)) return 'history';
+                                if (/(lengua|literat|comunicaci|lectura|escritura|idioma|gramatica)/.test(txt)) return 'language';
+                                if (/(tecnolog|comput|program|informat|robot|ia|inteligencia)/.test(txt)) return 'technology';
+                                if (/(geograf|mapa|planeta|tierra|geolog|clima)/.test(txt)) return 'geography';
+                                return 'general';
+                              };
+
+                              const resolveCuratedUrls = (topic?: string, subjectName?: string, slideTitle?: string): string[] => {
+                                const key = resolveTopicKey(topic, subjectName, slideTitle);
+                                return CURATED_POOLS[key] || CURATED_POOLS.general;
+                              };
+
+                              // Temas/estilos iguales a los del módulo de Presentaciones
+                              const designThemes: Record<string, { titleHex: string; contentHex: string; bgHex: string; primary: string }>= {
+                                professional: { titleHex: '#1E40AF', contentHex: '#374151', bgHex: '#F8FAFC', primary: '#2563eb' },
+                                modern:       { titleHex: '#6D28D9', contentHex: '#374151', bgHex: '#F5F3FF', primary: '#8b5cf6' },
+                                warm:         { titleHex: '#92400E', contentHex: '#374151', bgHex: '#FEF3C7', primary: '#f59e0b' },
+                                nature:       { titleHex: '#065F46', contentHex: '#374151', bgHex: '#ECFDF5', primary: '#10b981' },
+                                elegant:      { titleHex: '#111827', contentHex: '#374151', bgHex: '#F9FAFB', primary: '#111827' },
+                              };
+                              const themeKey = (data as any).designTheme || 'professional';
+                              const theme = designThemes[themeKey] || designThemes.professional;
+                              const styleKind = String((data as any).designStyle || 'accents');
+                              const useDesignOnly = ((data as any).useDesignOnly !== false);
+
+                              const title = data.title || data.topic || 'Presentación';
+                              const usedCanonUrls = new Set<string>();
+                              const s0 = pptx.addSlide();
+                              if (useDesignOnly) {
+                                s0.background = { fill: theme.bgHex } as any;
+                              } else {
+                                const coverUrl = (data as any).coverImageUrl as (string | undefined);
+                                // Candidatos para portada: imagen del profesor -> curadas por tema
+                                const coverCandidates: string[] = [];
+                                if (coverUrl) coverCandidates.push(toDirectUrl(coverUrl));
+                                coverCandidates.push(...resolveCuratedUrls((data as any).topic || (data as any).title, (data as any).subjectName, (data as any).title));
+
+                                let bg: string | null = null;
+                                for (const cand of coverCandidates) {
+                                  const canon = toDirectUrl(cand);
+                                  if (canon && !usedCanonUrls.has(canon)) {
+                                    const d = await toDataUrl(canon);
+                                    if (d) { bg = d; usedCanonUrls.add(canon); break; }
+                                  }
+                                }
+                                if (bg) s0.background = { data: bg } as any; else s0.background = { fill: theme.bgHex } as any;
+                                // Overlay semitransparente para legibilidad
+                                s0.addShape(pptx.shapes.RECTANGLE, { x: 0, y: 0, w: 10, h: 5.625, fill: { color: 'FFFFFF', transparency: 30 }, line: { color: 'FFFFFF' } } as any);
+                              }
+                              if (styleKind === 'grid') {
+                                s0.addShape(pptx.shapes.LINE, { x: 0.5, y: 0.5, w: 9.0, h: 0, line: { color: theme.primary, width: 0.25 } } as any);
+                                for (let i = 1; i <= 5; i++) s0.addShape(pptx.shapes.LINE, { x: 0.5, y: 0.5 + i * 0.8, w: 9.0, h: 0, line: { color: theme.primary, width: 0.1, transparency: 80 } } as any);
+                                for (let i = 1; i <= 4; i++) s0.addShape(pptx.shapes.LINE, { x: 0.5 + i * 2.0, y: 0.5, w: 0, h: 5.0, line: { color: theme.primary, width: 0.1, transparency: 80 } } as any);
+                              } else if (styleKind === 'bubbles') {
+                                s0.addShape(pptx.shapes.OVAL, { x: 7.6, y: 0.8, w: 1.8, h: 1.8, fill: { color: theme.primary, transparency: 75 } } as any);
+                                s0.addShape(pptx.shapes.OVAL, { x: 7.0, y: 1.9, w: 1.0, h: 1.0, fill: { color: theme.primary, transparency: 70 } } as any);
+                                s0.addShape(pptx.shapes.OVAL, { x: -0.2, y: 5.0, w: 2.6, h: 1.1, fill: { color: '0F172A', transparency: 85 } } as any);
+                              } else {
+                                s0.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: 0.6, y: 0.7, w: 4.0, h: 0.25, fill: { color: theme.primary, transparency: 80 } } as any);
+                                s0.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: 7.4, y: 1.0, w: 2.2, h: 1.6, fill: { color: theme.primary, transparency: 75 } } as any);
+                                s0.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: -0.3, y: 5.2, w: 3.0, h: 1.0, fill: { color: '0F172A', transparency: 85 } } as any);
+                              }
+
+                              // Textos de portada alineados como en el del profesor
+                              const courseLabel = (selectedCommunication.targetCourseName) || getCourseInfo(selectedCommunication.targetCourse || '', selectedCommunication.targetSection);
+                              const subjectVal = data.subjectName || '';
+                              const teacherPrefix = (translate('teacherTitle') || 'Profesor');
+                              const teacherName = (selectedCommunication as any).senderName || getSenderInfo(selectedCommunication.senderId).name || '—';
+                              const x = 0.6; const w = 8.6;
+                              s0.addText(title, { x, y: 3.0, w, h: 1, fontSize: 36, bold: true, color: theme.titleHex, align: 'left', shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any } as any);
+                              if (courseLabel) s0.addText(String(courseLabel), { x, y: 3.7, w, h: 0.6, fontSize: 28, bold: true, color: theme.titleHex, align: 'left', shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any } as any);
+                              if (subjectVal) s0.addText(String(subjectVal), { x, y: 4.2, w, h: 0.6, fontSize: 28, bold: true, color: theme.titleHex, align: 'left', shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any } as any);
+                              s0.addText(`${teacherPrefix}: ${teacherName}`, { x, y: 4.8, w, h: 0.6, fontSize: 22, color: theme.contentHex, align: 'left' } as any);
+
+                              const slides = Array.isArray(data.slides) && data.slides.length > 0
+                                ? data.slides
+                                : Array.from({ length: Math.max(1, Number(data.slideCount || 5)) }, (_, i) => ({ title: `${title} - ${i + 1}`, content: [] as string[] }));
+
+                              for (let idx = 0; idx < slides.length; idx++) {
+                                const sl = slides[idx];
+                                const s = pptx.addSlide();
+                                if (useDesignOnly) {
+                                  s.background = { fill: theme.bgHex } as any;
+                                } else {
+                                  try {
+                                    // 1) Candidatos: imagen explícita -> curadas por título/contenido -> curadas por tema general
+                                    const slideImg = (("imageUrl" in (sl as any)) ? (sl as any).imageUrl as (string | undefined) : undefined) || (sl as any).thumbUrl;
+                                    const cands: string[] = [];
+                                    if (slideImg) cands.push(toDirectUrl(slideImg));
+                                    cands.push(...resolveCuratedUrls((data as any).topic || (data as any).title, (data as any).subjectName, (sl as any)?.title));
+                                    cands.push(...resolveCuratedUrls((data as any).topic || (data as any).title, (data as any).subjectName, ((sl as any)?.content || []).join(' ')));
+
+                                    // Elegir el primer candidato no usado; si todos usados, intentar cualquiera del pool general no usado
+                                    let chosenCanon: string | null = null;
+                                    for (const cand of cands) {
+                                      const canon = toDirectUrl(cand);
+                                      if (canon && !usedCanonUrls.has(canon)) { chosenCanon = canon; break; }
+                                    }
+                                    if (!chosenCanon) {
+                                      for (const alt of CURATED_POOLS.general) {
+                                        const canon = toDirectUrl(alt);
+                                        if (canon && !usedCanonUrls.has(canon)) { chosenCanon = canon; break; }
+                                      }
+                                    }
+                                    let dataUrl: string | null = null;
+                                    if (chosenCanon) {
+                                      dataUrl = await toDataUrl(chosenCanon);
+                                      if (dataUrl) usedCanonUrls.add(chosenCanon);
+                                    }
+                                    if (dataUrl) s.background = { data: dataUrl } as any; else s.background = { fill: theme.bgHex } as any;
+                                  } catch { s.background = { fill: theme.bgHex } as any; }
+                                  // Overlay semitransparente como en el profesor para legibilidad
+                                  s.addShape(pptx.shapes.RECTANGLE, { x: 0, y: 0, w: 10, h: 5.625, fill: { color: 'FFFFFF', transparency: 30 }, line: { color: 'FFFFFF' } } as any);
+                                }
+                              // Reservar portada para evitar duplicarla en slide 1
+                if (idx === 0) {
+                                try {
+                                  const canonCover = toDirectUrl((data as any).coverImageUrl || '') || '';
+                                  if (canonCover) usedCanonUrls.add(canonCover);
+                                } catch {}
+                              }
+                                if (styleKind === 'grid') {
+                                  for (let i = 0; i <= 5; i++) s.addShape(pptx.shapes.LINE, { x: 0.5, y: 0.5 + i * 0.8, w: 9.0, h: 0, line: { color: theme.primary, width: 0.1, transparency: 80 } } as any);
+                                  for (let i = 1; i <= 4; i++) s.addShape(pptx.shapes.LINE, { x: 0.5 + i * 2.0, y: 0.5, w: 0, h: 5.0, line: { color: theme.primary, width: 0.1, transparency: 80 } } as any);
+                                } else if (styleKind === 'bubbles') {
+                                  s.addShape(pptx.shapes.OVAL, { x: 7.8, y: 0.9, w: 1.6, h: 1.6, fill: { color: theme.primary, transparency: 75 } } as any);
+                                  s.addShape(pptx.shapes.OVAL, { x: 7.2, y: 2.1, w: 0.9, h: 0.9, fill: { color: theme.primary, transparency: 70 } } as any);
+                                  s.addShape(pptx.shapes.OVAL, { x: -0.2, y: 5.2, w: 2.3, h: 0.9, fill: { color: '0F172A', transparency: 85 } } as any);
+                                } else {
+                                  s.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: 0.6, y: 0.4, w: 3.6, h: 0.2, fill: { color: theme.primary, transparency: 80 } } as any);
+                                  s.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: 7.8, y: 0.9, w: 1.8, h: 1.2, fill: { color: theme.primary, transparency: 75 } } as any);
+                                  s.addShape(pptx.shapes.ROUNDED_RECTANGLE, { x: -0.3, y: 5.2, w: 2.5, h: 0.8, fill: { color: '0F172A', transparency: 85 } } as any);
+                                }
+                                // Título y puntos con mismas posiciones que profesor para evitar solapes
+                                s.addText(sl.title || `${title} - ${idx + 1}`, { 
+                                  x: 0.6, y: 0.6, w: 8.0, h: 1,
+                                  fontSize: 32, bold: true, color: theme.titleHex,
+                                  shadow: { type: 'outer', color: '000000', blur: 3, offset: 2, angle: 45, opacity: 0.6 } as any,
+                                } as any);
+                                (sl.content || []).forEach((pt: string, i: number) => {
+                                  s.addText(pt, { 
+                                    x: 0.6, y: 1.9 + (i * 0.7), w: 8.0, h: 0.6,
+                                    fontSize: 18, color: theme.contentHex,
+                                    bullet: true as any, indentLevel: 1 as any, paraSpaceBefore: 6 as any,
+                                    shadow: { type: 'outer', color: '000000', blur: 2, offset: 1, angle: 45, opacity: 0.45 } as any,
+                                  } as any);
+                                });
+                              }
+
+                              const fileName = `${(title || 'presentacion').replace(/[^a-z0-9\-_]+/gi,'_')}.pptx`;
+                              await pptx.writeFile({ fileName });
+                            } catch (err) {
+                              console.error('[Comunicaciones] PPTX download error:', err);
+                            }
+                          }}
+                        >
+                          {translate('slidesFeatureDownloadPptx') || 'Descarga PPTX'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <div className="flex justify-end space-x-2">
                   <Button

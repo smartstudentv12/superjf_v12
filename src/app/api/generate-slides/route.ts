@@ -32,32 +32,9 @@ export async function POST(request: Request) {
   const geminiKey = process.env.GOOGLE_AI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
   if (!geminiKey || geminiKey === 'your_google_api_key_here') {
       console.log('⚠️ Using mock slides generation - API key not available');
-      // Helper simple para construir una query de imagen en inglés (aprox.)
-      const buildQuery = (t: string, s: string, i: number) => {
-        const base = `${t} ${s}`.trim();
-        return `${base} educational slide illustration, high quality, ${i}`.replace(/\s+/g, ' ');
-      };
-      // Generar diapositivas mock para desarrollo
-      const mockSlides = Array.from({ length: slideCount }, (_, i) => ({
-        title: language === 'es' 
-          ? `${topic} - Aspecto ${i + 1}` 
-          : `${topic} - Aspect ${i + 1}`,
-        content: language === 'es' ? [
-          `Punto clave ${i + 1} sobre ${topic}`,
-          `Ejemplo práctico relacionado con ${subject}`,
-          `Concepto importante número ${i + 1}`,
-          `Aplicación en el contexto de ${subject}`
-        ] : [
-          `Key point ${i + 1} about ${topic}`,
-          `Practical example related to ${subject}`,
-          `Important concept number ${i + 1}`,
-          `Application in the context of ${subject}`
-        ],
-        imageSearchQuery: buildQuery(topic, subject, i + 1)
-      }));
-
-      // Resolver imágenes por diapositiva (sin requerir API keys, usando fallback robusto)
-      const slidesWithImages = await attachImagesToSlides(mockSlides, topic, subject);
+      // Generación mock enriquecida y específica por tema/asignatura
+      const mockSlides = buildHeuristicSlides(topic, subject, slideCount, language);
+      const slidesWithImages = await attachImagesToSlides(mockSlides as any, topic, subject);
 
       return NextResponse.json({ 
         slides: slidesWithImages,
@@ -67,29 +44,27 @@ export async function POST(request: Request) {
     }
 
     // Generar con IA real
-    const prompt = language === 'es' ? 
-   `Genera el contenido para una presentación educativa de ${slideCount} diapositivas sobre el tema "${topic}" para la asignatura de "${subject}".
+   const prompt = language === 'es' ? 
+  `Genera el contenido para una presentación educativa de ${slideCount} diapositivas sobre "${topic}" en la asignatura "${subject}".
 
-Cada diapositiva debe tener:
-- Un título claro y específico
-- Entre 3 y 5 puntos clave bien estructurados
-- Contenido educativo apropiado para el nivel de la asignatura
-- Información precisa y relevante
- - Un campo "imageSearchQuery" con una consulta corta en inglés para buscar una imagen ilustrativa de la diapositiva (palabras clave simples, sin comillas)
+Requisitos por cada diapositiva:
+- Título concreto y temático (evita "Aspecto", "Parte", numeraciones genéricas).
+- 3 a 5 puntos clave con información específica del tema; evita frases vacías como "punto clave".
+- Contenido factual y adecuado al nivel de la asignatura, con definiciones, ejemplos reales o aplicaciones.
+- Campo "imageSearchQuery" con consulta breve en inglés para buscar una imagen (solo palabras clave, sin comillas).
 
-No incluyas diapositiva de título principal ni de conclusión/gracias. Solo las ${slideCount} diapositivas de contenido educativo.
-El contenido debe ser informativo, bien organizado y adecuado para estudiantes.` :
-   `Generate content for an educational presentation of ${slideCount} slides about "${topic}" for the subject "${subject}".
+No generes diapositiva de portada ni de conclusión: entrega exactamente ${slideCount} diapositivas de contenido.
+El lenguaje debe ser claro y pedagógico.` :
+  `Generate content for an educational presentation of ${slideCount} slides about "${topic}" for the subject "${subject}".
 
-Each slide should have:
-- A clear and specific title
-- Between 3 and 5 well-structured key points
-- Educational content appropriate for the subject level
-- Accurate and relevant information
- - An "imageSearchQuery" field with a short query in English to search an illustrative image for the slide (simple keywords, no quotes)
+Requirements per slide:
+- Concrete, topic-focused title (avoid generic "Aspect", "Part", numeric-only names).
+- 3 to 5 key points with specific information; avoid filler like "key point".
+- Factual content appropriate for the subject level, include definitions, real examples or applications.
+- An "imageSearchQuery" in English with short keywords (no quotes).
 
-Do not include a main title slide or conclusion/thanks slide. Only the ${slideCount} educational content slides.
-The content should be informative, well-organized and suitable for students.`;
+Do not include a cover or conclusion slide: produce exactly ${slideCount} content slides.
+Use clear, pedagogical language.`;
 
     // Helper: espera
     const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
@@ -100,7 +75,7 @@ The content should be informative, well-organized and suitable for students.`;
         ai.generate({
           model: 'googleai/gemini-2.0-flash',
           prompt,
-          config: { temperature: 0.7, maxOutputTokens: 2048 },
+          config: { temperature: 0.4, maxOutputTokens: 3072 },
           output: { schema: SlidesResponseSchema },
         }),
         new Promise((_, rej) => setTimeout(() => rej(new Error('ai-timeout')), timeoutMs))
@@ -127,27 +102,8 @@ The content should be informative, well-organized and suitable for students.`;
 
     if (aiFailed) {
       console.log('⚠️ Falling back to mock slides due to AI unavailability.');
-      const buildQuery = (t: string, s: string, i: number) => {
-        const base = `${t} ${s}`.trim();
-        return `${base} educational slide illustration, high quality, ${i}`.replace(/\s+/g, ' ');
-      };
-      const mockSlides = Array.from({ length: slideCount }, (_, i) => ({
-        title: language === 'es' ? `${topic} - Aspecto ${i + 1}` : `${topic} - Aspect ${i + 1}`,
-        content: language === 'es' ? [
-          `Punto clave ${i + 1} sobre ${topic}`,
-          `Ejemplo práctico relacionado con ${subject}`,
-          `Concepto importante número ${i + 1}`,
-          `Aplicación en el contexto de ${subject}`
-        ] : [
-          `Key point ${i + 1} about ${topic}`,
-          `Practical example related to ${subject}`,
-          `Important concept number ${i + 1}`,
-          `Application in the context of ${subject}`
-        ],
-        imageSearchQuery: buildQuery(topic, subject, i + 1)
-      }));
-
-      const slidesWithImages = await attachImagesToSlides(mockSlides, topic, subject);
+      const mockSlides = buildHeuristicSlides(topic, subject, slideCount, language);
+      const slidesWithImages = await attachImagesToSlides(mockSlides as any, topic, subject);
       return NextResponse.json({ slides: slidesWithImages, generated: true, source: 'mock-fallback' });
     }
 
@@ -183,8 +139,10 @@ The content should be informative, well-organized and suitable for students.`;
 
     console.log('✅ Slides generated successfully:', slides.slides.length);
 
-    // Adjuntar imágenes por slide (usa proveedores si hay API keys o fallback si no)
-    const slidesWithImages = await attachImagesToSlides(slides.slides, topic, subject);
+  // Post-procesar para evitar contenido genérico
+  const refined = refineGenericSlides(slides.slides, topic, subject, language as 'es'|'en');
+  // Adjuntar imágenes por slide (usa proveedores si hay API keys o fallback si no)
+  const slidesWithImages = await attachImagesToSlides(refined, topic, subject);
 
     return NextResponse.json({
       slides: slidesWithImages,
@@ -336,4 +294,106 @@ async function attachImagesToSlides(slides: BasicSlide[], topic: string, subject
 
   const withImages = await Promise.all(promises);
   return withImages;
+}
+
+// ===================== Generación heurística (mock enriquecido) =====================
+function buildHeuristicSlides(topic: string, subject: string, slideCount: number, language: 'es'|'en'): BasicSlide[] {
+  const subj = (subject || '').toLowerCase();
+  const isEs = language === 'es';
+  const t = topic.trim();
+  const slides: BasicSlide[] = [];
+
+  // Plantillas por asignatura
+  const templates: Record<string, { title: (i:number)=>string; points:(i:number)=>string[] }> = {
+    'ciencias naturales': {
+      title: (i)=> isEs ? `${t}: ${['Definición y contexto','Características clave','Estructura y componentes','Procesos principales','Importancia y aplicaciones'][i%5]}` : `${t}: ${['Definition & context','Key characteristics','Structure & components','Main processes','Importance & applications'][i%5]}`,
+      points: (i)=> isEs ? [
+        `Descripción específica de ${t} en Ciencias Naturales`,
+        `Elementos/partes principales y su función`,
+        `Ejemplo real o fenómeno relacionado con ${t}`,
+        `Relación de ${t} con el entorno o sistemas biológicos/químicos/físicos`
+      ] : [
+        `Specific description of ${t} in Natural Sciences`,
+        `Main elements/parts and their function`,
+        `Real example or phenomenon related to ${t}`,
+        `Relation of ${t} with environment or biological/chemical/physical systems`
+      ]
+    },
+    'lenguaje y comunicación': {
+      title: (i)=> isEs ? `${t}: ${['Concepto y uso','Estructura/gramática','Ejemplos y análisis','Recursos expresivos','Aplicación comunicativa'][i%5]}` : `${t}: ${['Concept & use','Structure/grammar','Examples & analysis','Expressive resources','Communicative application'][i%5]}`,
+      points: (i)=> isEs ? [
+        `Definición precisa de ${t} y su función comunicativa`,
+        `Reglas o estructuras asociadas a ${t}`,
+        `Ejemplo textual breve que ilustre ${t}`,
+        `Recomendaciones para usar ${t} correctamente`
+      ] : [
+        `Precise definition of ${t} and its communicative function`,
+        `Rules or structures associated with ${t}`,
+        `Short text example illustrating ${t}`,
+        `Recommendations to use ${t} correctly`
+      ]
+    },
+    'matemáticas': {
+      title: (i)=> isEs ? `${t}: ${['Definición','Propiedades','Procedimiento','Ejemplos resueltos','Aplicaciones'][i%5]}` : `${t}: ${['Definition','Properties','Procedure','Solved examples','Applications'][i%5]}`,
+      points: (i)=> isEs ? [
+        `Explicación formal de ${t}`,
+        `Propiedades o teoremas clave vinculados a ${t}`,
+        `Pasos para resolver ejercicios de ${t}`,
+        `Ejemplo resuelto paso a paso`
+      ] : [
+        `Formal explanation of ${t}`,
+        `Key properties or theorems related to ${t}`,
+        `Steps to solve ${t} exercises`,
+        `Step-by-step solved example`
+      ]
+    },
+    'historia': {
+      title: (i)=> isEs ? `${t}: ${['Contexto histórico','Acontecimientos clave','Personajes relevantes','Causas y consecuencias','Legado e impacto'][i%5]}` : `${t}: ${['Historical context','Key events','Relevant figures','Causes and consequences','Legacy and impact'][i%5]}`,
+      points: (i)=> isEs ? [
+        `Marco temporal y geográfico de ${t}`,
+        `Hechos determinantes relacionados con ${t}`,
+        `Actores/personajes y su rol`,
+        `Consecuencias a corto y largo plazo`
+      ] : [
+        `Time and geographic frame of ${t}`,
+        `Determinant facts related to ${t}`,
+        `Actors/figures and their role`,
+        `Short and long-term consequences`
+      ]
+    }
+  };
+
+  const key = Object.keys(templates).find(k => subj.includes(k)) || 'ciencias naturales';
+  for (let i=0; i<slideCount; i++) {
+    slides.push({
+      title: templates[key].title(i),
+      content: templates[key].points(i),
+      imageSearchQuery: `${t} ${subject} educational slide, high quality, ${i+1}`
+    });
+  }
+  return slides;
+}
+
+function isGenericTitle(s?: string) {
+  const x = (s || '').toLowerCase();
+  return /aspecto|aspect|parte|seccion|section|slide\s*\d+/i.test(x);
+}
+
+function isGenericPoint(s?: string) {
+  const x = (s || '').toLowerCase();
+  return /punto clave|key point|aspecto|aspect|item \d+|punto \d+/i.test(x);
+}
+
+function refineGenericSlides(slides: BasicSlide[], topic: string, subject: string, language: 'es'|'en'): BasicSlide[] {
+  const refined: BasicSlide[] = [];
+  const heur = buildHeuristicSlides(topic, subject, slides.length, language);
+  for (let i=0; i<slides.length; i++) {
+    const s = slides[i] || {} as BasicSlide;
+    let title = s.title;
+    let content = Array.isArray(s.content) ? [...s.content] : [];
+    if (!title || isGenericTitle(title)) title = heur[i]?.title || title;
+    if (content.length === 0 || content.every(p => !p || isGenericPoint(p))) content = heur[i]?.content || content;
+    refined.push({ ...s, title, content });
+  }
+  return refined;
 }
