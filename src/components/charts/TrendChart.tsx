@@ -3,13 +3,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 type TrendChartProps = {
-  data: number[];
+  data: Array<number | null | undefined>;
   // Label for each point (e.g., date strings); if omitted, indexes are used
   labels?: string[];
   // HSL string for stroke/fill base color (without hsl()) or full CSS color
   color?: string; // e.g. "hsl(var(--custom-rose-700))"
   height?: number; // px
   className?: string;
+  valueFormat?: (v: number) => string;
+  percentGrid?: boolean; // draw horizontal grid at 0..100 step 20 and fix scale to 0..100
+  yAxis?: boolean; // draw a left y-axis with 0..100 labels (used with percentGrid)
 };
 
 function useResizeObserver<T extends HTMLElement>() {
@@ -48,50 +51,78 @@ function catmullRom2bezier(points: [number, number][], closed = false): string {
   return d.join(" ");
 }
 
-export function TrendChart({ data, labels, color = "hsl(var(--custom-rose-700))", height = 160, className }: TrendChartProps) {
+export function TrendChart({ data, labels, color = "hsl(var(--custom-rose-700))", height = 160, className, valueFormat, percentGrid, yAxis }: TrendChartProps) {
   const { ref, rect } = useResizeObserver<HTMLDivElement>();
   const width = rect?.width ?? 0;
-  const max = Math.max(1, ...data);
-  const padding = { l: 8, r: 8, t: 12, b: 18 };
+  const numeric = data.map(v => (typeof v === 'number' && isFinite(v) ? v : null)).filter(v => v != null) as number[];
+  const max = percentGrid ? 100 : Math.max(1, ...(numeric.length ? numeric : [1]));
+  const padding = { l: yAxis ? 30 : 8, r: 8, t: 12, b: 18 };
   const w = Math.max(0, width - padding.l - padding.r);
   const h = Math.max(0, height - padding.t - padding.b);
 
-  const points = useMemo<[number, number][]>(() => {
-    if (w <= 0 || h <= 0 || data.length === 0) return [] as any;
+  const xOf = (i: number) => {
     const stepX = data.length > 1 ? w / (data.length - 1) : w;
-    return data.map((v, i) => [padding.l + i * stepX, padding.t + (1 - v / max) * h]);
-  }, [data, w, h]);
+    return padding.l + i * stepX;
+  };
+  const yOf = (v: number) => padding.t + (1 - v / max) * h;
+
+  const segments = useMemo(() => {
+    if (w <= 0 || h <= 0 || data.length === 0) return [] as [number, number][][];
+    const segs: [number, number][][] = [];
+    let cur: [number, number][] = [];
+    data.forEach((v, i) => {
+      if (typeof v === 'number' && isFinite(v)) {
+        cur.push([xOf(i), yOf(v)]);
+      } else {
+        if (cur.length) { segs.push(cur); cur = []; }
+      }
+    });
+    if (cur.length) segs.push(cur);
+    return segs;
+  }, [data, w, h, max]);
 
   const areaPath = useMemo(() => {
-    if (points.length === 0) return "";
-    const top = catmullRom2bezier(points);
-    const last = points[points.length - 1];
-    const first = points[0];
+    // Solo dibujar área si hay una única secuencia continua (sin gaps)
+    if (segments.length !== 1 || segments[0].length === 0) return "";
+    const pts = segments[0];
+    const top = catmullRom2bezier(pts);
+    const last = pts[pts.length - 1];
+    const first = pts[0];
     const baseline = `L ${last[0]},${padding.t + h} L ${first[0]},${padding.t + h} Z`;
     return `${top} ${baseline}`;
-  }, [points, h]);
+  }, [segments, h]);
 
-  const linePath = useMemo(() => (points.length ? catmullRom2bezier(points) : ""), [points]);
+  const linePaths = useMemo(() => segments.map(seg => catmullRom2bezier(seg)), [segments]);
 
   // Tooltip state
   const [hover, setHover] = useState<{ i: number; x: number; y: number } | null>(null);
   const onMove = (e: React.MouseEvent) => {
-    if (!rect || points.length === 0) return;
+    if (!rect || data.length === 0) return;
     const x = e.clientX - rect.left;
     // find nearest point by x
-    let nearest = 0;
-    let best = Infinity;
-    points.forEach((pt, i) => {
-      const d = Math.abs(pt[0] - x);
-      if (d < best) { best = d; nearest = i; }
-    });
-    const pt = points[nearest];
-    setHover({ i: nearest, x: pt[0], y: pt[1] });
+    const stepX = data.length > 1 ? w / (data.length - 1) : w;
+    const approxIndex = Math.round((x - padding.l) / stepX);
+    // buscar índice válido más cercano
+    const findNearestValid = (start: number) => {
+      let left = start, right = start;
+      while (left >= 0 || right < data.length) {
+        if (left >= 0 && typeof data[left] === 'number' && isFinite(data[left] as number)) return left;
+        if (right < data.length && typeof data[right] === 'number' && isFinite(data[right] as number)) return right;
+        left--; right++;
+      }
+      return -1;
+    };
+    const idx = Math.max(0, Math.min(data.length - 1, approxIndex));
+    const nearest = findNearestValid(idx);
+    if (nearest === -1) return setHover(null);
+    const xi = xOf(nearest);
+    const yi = yOf(data[nearest] as number);
+    setHover({ i: nearest, x: xi, y: yi });
   };
 
   const onLeave = () => setHover(null);
 
-  const activeValue = hover ? data[hover.i] : null;
+  const activeValue = hover ? (typeof data[hover.i] === 'number' ? (data[hover.i] as number) : null) : null;
   const activeLabel = hover ? (labels?.[hover.i] ?? String(hover.i + 1)) : null;
 
   const gradientId = useMemo(() => `trend-grad-${Math.random().toString(36).slice(2)}`,[data.length]);
@@ -105,14 +136,35 @@ export function TrendChart({ data, labels, color = "hsl(var(--custom-rose-700))"
             <stop offset="100%" stopColor={color} stopOpacity={0.02} />
           </linearGradient>
         </defs>
+        {/* Grid horizontal 0..100 cada 20% (opcional) */}
+        {percentGrid && (
+          <g>
+            {[0,20,40,60,80,100].map((v,i) => (
+              <line key={i} x1={padding.l} x2={padding.l + w} y1={yOf(v)} y2={yOf(v)} stroke="currentColor" strokeOpacity={0.15} strokeDasharray="4 4" />
+            ))}
+          </g>
+        )}
+
+        {/* Y Axis (opcional) */}
+        {yAxis && (
+          <g>
+            <line x1={padding.l} x2={padding.l} y1={padding.t} y2={padding.t + h} stroke="currentColor" strokeOpacity={0.25} />
+            {[0,20,40,60,80,100].map((v,i) => (
+              <g key={i}>
+                <text x={padding.l - 6} y={yOf(v) + 3} fontSize={10} textAnchor="end" fill="currentColor" fillOpacity={0.6}>{v}%</text>
+              </g>
+            ))}
+          </g>
+        )}
+
         {/* Area */}
         {areaPath && (
           <path d={areaPath} fill={`url(#${gradientId})`} stroke="none" />
         )}
-        {/* Line */}
-        {linePath && (
-          <path d={linePath} fill="none" stroke={color} strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
-        )}
+        {/* Line(s) */}
+        {linePaths.map((lp, i) => lp && (
+          <path key={i} d={lp} fill="none" stroke={color} strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
+        ))}
         {/* Hover crosshair and dot */}
         {hover && (
           <g>
@@ -121,10 +173,10 @@ export function TrendChart({ data, labels, color = "hsl(var(--custom-rose-700))"
           </g>
         )}
         {/* X axis ticks (sparse) */}
-        {points.length > 1 && (
+        {data.length > 1 && (
           <g>
-            {points.map((pt, i) => (i % Math.ceil(points.length / 6) === 0 || i === points.length - 1) && (
-              <line key={i} x1={pt[0]} x2={pt[0]} y1={padding.t + h} y2={padding.t + h + 4} stroke="currentColor" strokeOpacity={0.2} />
+            {Array.from({length: data.length}).map((_, i) => (i % Math.ceil(data.length / 6) === 0 || i === data.length - 1) && (
+              <line key={i} x1={xOf(i)} x2={xOf(i)} y1={padding.t + h} y2={padding.t + h + 4} stroke="currentColor" strokeOpacity={0.2} />
             ))}
           </g>
         )}
@@ -136,7 +188,7 @@ export function TrendChart({ data, labels, color = "hsl(var(--custom-rose-700))"
           className="pointer-events-none absolute -translate-x-1/2 -translate-y-full px-2 py-1 rounded-md text-xs shadow bg-popover text-popover-foreground border"
           style={{ left: hover.x, top: Math.max(0, hover.y - 8) }}
         >
-          <div className="font-semibold">{activeValue}</div>
+          <div className="font-semibold">{valueFormat ? valueFormat(activeValue as number) : activeValue}</div>
           {activeLabel && <div className="opacity-70">{activeLabel}</div>}
         </div>
       )}
