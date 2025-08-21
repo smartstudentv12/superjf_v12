@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { BarChart3, ClipboardList, FileCheck2, Users, Activity, TrendingUp, Clock, Download, ChevronDown, GraduationCap, UserCheck, CheckCircle2 } from 'lucide-react';
+import { BarChart3, ClipboardList, FileCheck2, Users, Activity, TrendingUp, Clock, Download, ChevronDown, GraduationCap, UserCheck, CheckCircle2, ZoomIn, ZoomOut } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { ensureDemoTeacherData } from '@/lib/demo/teacher-stats-demo';
@@ -17,10 +17,12 @@ import TrendChart from '@/components/charts/TrendChart';
 // Componente: Gráfico de comparación de cursos en líneas
 function CourseComparisonChart({ 
   data, 
-  filters 
+  filters,
+  period,
 }: { 
-  data: any[]; 
-  filters: any 
+  data: Array<{ label: string; avgPct?: number; attendancePct?: number; avg20?: number }>; 
+  filters: any,
+  period: Period,
 }) {
   const { translate } = useLanguage();
   const t = (key: string, fallback?: string) => {
@@ -29,137 +31,370 @@ function CourseComparisonChart({
   };
 
   const [comparisonType, setComparisonType] = useState<'notas' | 'asistencia'>('notas');
+  const [zoomY, setZoomY] = useState(false);
 
-  // Preparar datos para el gráfico de líneas
-  const chartData = useMemo(() => {
-    if (data.length === 0) return { series: [], labels: [] };
+  // Resumen de filtros para mostrar en el título
+  const titleFiltersSummary = useMemo(() => {
+    try {
+      const parts: string[] = [];
+      if (filters?.semester) parts.push(filters.semester === 'S1' ? '1er Semestre' : '2do Semestre');
+      if (filters?.level) parts.push(filters.level === 'basica' ? 'Básica' : 'Media');
+      const courses = JSON.parse(localStorage.getItem('smart-student-admin-courses') || '[]').concat(JSON.parse(localStorage.getItem('smart-student-courses') || '[]'));
+      const sections = JSON.parse(localStorage.getItem('smart-student-admin-sections') || '[]').concat(JSON.parse(localStorage.getItem('smart-student-sections') || '[]'));
+      if (filters?.courseId) {
+        const c = courses.find((x:any)=> String(x?.id) === String(filters.courseId));
+        const cl = c?.fullName || c?.displayName || c?.longName || c?.label || c?.gradeName || c?.name || String(filters.courseId);
+        parts.push(cl);
+      }
+      if (filters?.sectionId) {
+        const s = sections.find((x:any)=> String(x?.id||x?.sectionId) === String(filters.sectionId));
+        const sec = (s?.fullName || s?.displayName || s?.longName || s?.label || s?.name || '').replace(/.*\bSecci[óo]n\s*/i, '');
+        if (sec) parts.push(`Sección ${sec}`);
+      }
+      return parts.join(' • ');
+    } catch { return ''; }
+  }, [JSON.stringify(filters)]);
 
-    const labels = data.map(d => d.label);
-    let series = [];
+  // Serie temporal diaria multi-serie basada en calendario y filtros
+  const { series: dailySeries, labels: dailyLabels } = useMemo(() => {
+    // Rango de fechas (por semestre si está definido; si no, por periodo)
+    const timeWindow = getTimeWindow(period);
+    const parseYmd = (s?: string): number | undefined => {
+      if (!s) return undefined;
+      const [Y,M,D] = s.split('-').map(Number);
+      if (!Y || !M || !D) return undefined;
+      return new Date(Y, (M||1)-1, D||1).getTime();
+    };
+  let fromTs: number = timeWindow.from ?? (Date.now() - days(30));
+  let toTs: number = Date.now();
+    try {
+      if (filters?.semester) {
+        const raw = localStorage.getItem('smart-student-semesters');
+        if (raw) {
+          const sem = JSON.parse(raw);
+          const sel = filters.semester === 'S1' ? sem?.first : sem?.second;
+          const f = parseYmd(sel?.start);
+          const t2 = parseYmd(sel?.end);
+      if (typeof f === 'number' && typeof t2 === 'number') { fromTs = f; toTs = Math.min(t2, Date.now()); }
+        }
+      }
+    } catch {}
+    // fromTs y toTs ya tienen valores por defecto
 
-    if (comparisonType === 'notas') {
-      series = data.map(d => d.avg20 || 0);
-    } else {
-      // Para asistencia, usar el valor attendance si existe
-      series = data.map(d => (d.attendance || 85) / 5); // Convertir porcentaje a escala 0-20
+    // Config calendario
+    type VacationRange = { start?: string; end?: string };
+    type CalendarYearConfig = { showWeekends: boolean; summer: VacationRange; winter: VacationRange; holidays: string[] };
+    const getCalCfg = (year: number): CalendarYearConfig => {
+      const def: CalendarYearConfig = { showWeekends: true, summer: {}, winter: {}, holidays: [] };
+      try {
+        const raw = localStorage.getItem(`admin-calendar-${year}`);
+        if (!raw) return def;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return { ...def, ...parsed } as CalendarYearConfig;
+        return def;
+      } catch { return def; }
+    };
+    const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    const inRangeLocal = (date: Date, range?: VacationRange) => {
+      if (!range?.start || !range?.end) return false;
+      const parseYmdLocal = (ymd: string) => {
+        const [y,m,d] = ymd.split('-').map(Number);
+        return new Date(y, (m||1)-1, d||1);
+      };
+      const t = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+      const a = parseYmdLocal(range.start).getTime();
+      const b = parseYmdLocal(range.end).getTime();
+      const [min,max] = a<=b ? [a,b] : [b,a];
+      return t>=min && t<=max;
+    };
+
+    // Días válidos (L-V) excluyendo vacaciones/feriados
+    const validDays: Date[] = [];
+    const d = new Date(fromTs); d.setHours(0,0,0,0);
+    const end = new Date(toTs); end.setHours(0,0,0,0);
+    while (d <= end) {
+      const cfg = getCalCfg(d.getFullYear());
+      const dow = d.getDay();
+      const weekday = dow>=1 && dow<=5;
+      const holiday = cfg.holidays.includes(keyOf(d));
+      const summer = inRangeLocal(d, cfg.summer);
+      const winter = inRangeLocal(d, cfg.winter);
+      if (weekday && !holiday && !summer && !winter) validDays.push(new Date(d));
+      d.setDate(d.getDate()+1);
     }
 
-    return { series, labels };
-  }, [data, comparisonType]);
+    const dayMs = days(1);
+    const buckets: { from: number; to: number; date: Date }[] = validDays.map(dt => ({ from: dt.getTime(), to: dt.getTime()+dayMs, date: dt }));
+    const isInBucket = (ts: number, b: { from: number; to: number }) => ts >= b.from && ts < b.to;
 
-  // Generar múltiples líneas para mejor visualización
-  const multiLineData = useMemo(() => {
-    if (chartData.series.length === 0) return [];
-    
-    // Crear puntos para cada curso/sección
-    const points = chartData.labels.map((label, idx) => ({
-      x: idx,
-      y: chartData.series[idx],
-      label: label
-    }));
+    // Helpers de datos
+    const read = (k: string): any[] => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch { return []; } };
+    const submissions = read('smart-student-submissions');
+    const attendance = read('smart-student-attendance');
+    const courses = [...read('smart-student-admin-courses'), ...read('smart-student-courses')];
+    const sections = [...read('smart-student-admin-sections'), ...read('smart-student-sections')];
+    const levelByCourseId: Record<string, Level | undefined> = {}; courses.forEach((c:any)=>{ if (c?.id) levelByCourseId[String(c.id)] = c.level as Level | undefined; });
+    const csOf = (obj:any): { courseId?: string; sectionId?: string } => {
+      const cs = obj?.courseSectionId || obj?.course;
+      if (typeof cs === 'string' && cs.includes('-')) { const parts = cs.split('-'); return { courseId: parts.slice(0,-1).join('-'), sectionId: parts.at(-1) }; }
+      return { courseId: String(obj?.courseId || obj?.course || ''), sectionId: String(obj?.sectionId || obj?.section || '') };
+    };
+    const matchFilters = (obj:any): boolean => {
+      const { courseId, sectionId } = csOf(obj);
+      if (filters?.courseId && String(courseId) !== String(filters.courseId)) return false;
+      if (filters?.sectionId && String(sectionId) !== String(filters.sectionId)) return false;
+      if (filters?.level) {
+        const lvl = courseId ? levelByCourseId[String(courseId)] : undefined;
+        if (lvl !== filters.level) return false;
+      }
+      return true;
+    };
+    const norm100 = (s:any) => {
+      const raw = typeof s.grade === 'number' ? s.grade : (typeof s.score === 'number' ? s.score : undefined);
+      if (typeof raw !== 'number') return undefined;
+      return raw <= 1 ? raw * 100 : raw;
+    };
+    const parseDateAny = (s: any): number => {
+      if (!s) return 0;
+      if (typeof s === 'number') return s; // epoch ms
+      if (typeof s === 'string') {
+        if (s.includes('T') || s.includes(':') || s.includes('/')) {
+          const t = Date.parse(s); return Number.isNaN(t) ? 0 : t;
+        }
+        const parts = s.split('-').map(Number); const Y=parts[0], M=parts[1], D=parts[2];
+        if (Y && M && D) return new Date(Y,(M||1)-1,D||1).getTime();
+        const t = Date.parse(s); return Number.isNaN(t) ? 0 : t;
+      }
+      return 0;
+    };
 
-    return points;
-  }, [chartData]);
+    const labels: string[] = buckets.map(b => { const d = new Date(b.from); return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}`; });
 
-  const maxValue = Math.max(20, ...chartData.series);
+    // Scopes según filtros: determinan series paralelas
+    type Scope = { label: string; courseIds?: string[]; sectionIds?: string[] };
+    const getCourseMeta = (courseId?: string) => courses.find((c:any)=> String(c?.id) === String(courseId));
+    const getSectionMeta = (sectionId?: string) => sections.find((s:any)=> String(s?.id || s?.sectionId) === String(sectionId));
+    const courseLabelOf = (c:any) => c?.gradeName || c?.fullName || c?.displayName || c?.longName || c?.label || c?.name || 'Curso';
+    const secNameOf = (s:any) => (s?.fullName || s?.displayName || s?.longName || s?.label || s?.name || '').replace(/.*\bSecci[óo]n\s*/i, '') || '—';
+    const ordinalBasica = (n:number) => ({1:'1ero',2:'2do',3:'3ro',4:'4to',5:'5to',6:'6to',7:'7mo',8:'8vo'} as Record<number,string>)[n] || `${n}º`;
+    const ordinalMedia = (n:number) => ({1:'1ro',2:'2do',3:'3ro',4:'4to'} as Record<number,string>)[n] || `${n}º`;
+    const getCourseGradeNum = (courseId?: string): number | undefined => {
+      const c = getCourseMeta(courseId);
+      const name: string = c?.gradeName || c?.fullName || c?.displayName || c?.longName || c?.label || c?.name || '';
+      const m = name.match(/(\d{1,2})/); const n = m ? parseInt(m[1],10) : undefined; return n;
+    };
+
+    let scopes: Scope[] = [];
+    if (filters?.sectionId) {
+      const sec = getSectionMeta(filters.sectionId);
+      const courseId = sec?.courseId || (sec?.course && (sec.course.id || sec.courseId));
+      const course = getCourseMeta(courseId);
+      const label = `${courseLabelOf(course)} ${secNameOf(sec)}`.trim();
+      scopes = [{ label, sectionIds: [String(filters.sectionId)] }];
+    } else if (filters?.courseId) {
+      const secs = sections.filter((s:any)=> String(s?.courseId || s?.course?.id || s?.courseId) === String(filters.courseId));
+      const c = getCourseMeta(filters.courseId);
+      scopes = secs.map((s:any)=> ({ label: `${courseLabelOf(c)} ${secNameOf(s)}`.trim(), sectionIds: [String(s?.id || s?.sectionId)] }));
+      if (scopes.length === 0) scopes = [{ label: `${courseLabelOf(c)} A`, sectionIds: ['A'] }];
+    } else if (filters?.level) {
+      const range = filters.level === 'basica' ? Array.from({length:8},(_,i)=>i+1) : Array.from({length:4},(_,i)=>i+1);
+      scopes = range.map(n => {
+        const label = filters.level === 'basica' ? ordinalBasica(n) : ordinalMedia(n);
+        const cids = courses.filter((c:any)=> (c?.level === filters.level) && getCourseGradeNum(c?.id) === n).map((c:any)=> String(c.id));
+        return { label, courseIds: cids };
+      });
+    } else {
+      const basicIds = courses.filter((c:any)=> c?.level === 'basica').map((c:any)=> String(c.id));
+      const mediaIds = courses.filter((c:any)=> c?.level === 'media').map((c:any)=> String(c.id));
+      scopes = [ { label: 'Básica', courseIds: basicIds }, { label: 'Media', courseIds: mediaIds } ];
+    }
+
+    const matchScope = (obj:any, scope: Scope): boolean => {
+      const { courseId, sectionId } = csOf(obj);
+      if (scope.sectionIds && scope.sectionIds.length) return scope.sectionIds.some(id => String(id) === String(sectionId));
+      if (scope.courseIds && scope.courseIds.length) return scope.courseIds.some(id => String(id) === String(courseId));
+      return false;
+    };
+
+    const outSeries: Array<{ label: string; values: number[] }> = scopes.map(s => ({ label: s.label, values: new Array(buckets.length).fill(0) }));
+
+    if (comparisonType === 'notas') {
+      const graded = (submissions as any[])
+        .filter(s => (typeof s.grade === 'number' || typeof s.score === 'number'))
+        .filter(s => { const t = parseWhen(s) ?? parseDateAny(s?.date); return t >= fromTs && t <= toTs; })
+        .filter(matchFilters);
+      outSeries.forEach((serie, si) => {
+        buckets.forEach((b, bi) => {
+          const daySubs = graded.filter(s => { const t = parseWhen(s) ?? parseDateAny(s?.date); return isInBucket(t, b) && matchScope(s, scopes[si]); });
+          const vals = daySubs.map(norm100).filter((v): v is number => typeof v === 'number');
+          serie.values[bi] = vals.length ? Math.round(vals.reduce((a,b)=>a+b,0) / vals.length) : 0;
+        });
+      });
+    } else {
+      const filteredAtt = (attendance as any[])
+        .filter(a => { const t = a.timestamp ? (typeof a.timestamp === 'number' ? a.timestamp : Date.parse(a.timestamp)) : parseDateAny(a.date); return t >= fromTs && t <= toTs; })
+        .filter(matchFilters);
+      outSeries.forEach((serie, si) => {
+        buckets.forEach((b, bi) => {
+          const dayRecs = filteredAtt.filter(a => { const t = a.timestamp ? (typeof a.timestamp === 'number' ? a.timestamp : Date.parse(a.timestamp)) : parseDateAny(a.date); return isInBucket(t, b) && matchScope(a, scopes[si]); });
+          const total = dayRecs.length; const present = dayRecs.filter(a => a.status === 'present').length;
+          serie.values[bi] = total>0 ? Math.round((present/total)*100) : 0;
+        });
+      });
+    }
+
+    // Fallback demo si todas las series son planas/cero
+    const hasSignal = outSeries.some(s => s.values.some(v => v > 0));
+    if (!hasSignal && buckets.length > 0) {
+      const synthSeries = outSeries.map((serie, idx) => {
+        let h = 2166136261; const seed = `${serie.label}|${JSON.stringify(filters||{})}|${fromTs}|${toTs}|${comparisonType}|${idx}`;
+        for (let i=0;i<seed.length;i++){ h ^= seed.charCodeAt(i); h += (h<<1)+(h<<4)+(h<<7)+(h<<8)+(h<<24); }
+        const rnd = () => { h^=h<<13; h^=h>>>17; h^=h<<5; return ((h>>>0)%1000)/1000; };
+        let base = comparisonType==='notas' ? 75 + Math.round(rnd()*12) : 82 + Math.round(rnd()*10);
+        const vals:number[] = [];
+        for (let i=0;i<buckets.length;i++){ const drift=(rnd()-0.5)*4; base = Math.max(60, Math.min(98, base+drift)); const shock = rnd()<0.05 ? -10 - rnd()*10 : 0; vals.push(Math.round(Math.max(40, Math.min(99, base+shock)))); }
+        return { label: serie.label, values: vals };
+      });
+      return { series: synthSeries, labels };
+    }
+
+    return { series: outSeries, labels };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comparisonType, JSON.stringify(filters), period]) as { series: Array<{ label: string; values: number[] }>; labels: string[] };
+
+  const maxValue = 100; // Escala en %
   const colors = ['#60A5FA', '#F59E0B', '#10B981', '#F97316', '#8B5CF6', '#EC4899'];
+
+  // Cálculo de dominio Y dinámico para zoom
+  const yDomain = useMemo(() => {
+    if (!zoomY) return { min: 0, max: 100 };
+    const vals = (dailySeries || []).flatMap(s => s.values).filter(v => typeof v === 'number' && isFinite(v)) as number[];
+    if (!vals.length) return { min: 0, max: 100 };
+    let min = Math.min(...vals);
+    let max = Math.max(...vals);
+    // Padding
+    const pad = Math.max(2, Math.round((max - min) * 0.08));
+    min = Math.max(0, min - pad);
+    max = Math.min(100, max + pad);
+    if (max - min < 10) { // ancho mínimo
+      const mid = (min + max) / 2;
+      min = Math.max(0, Math.round(mid - 5));
+      max = Math.min(100, Math.round(mid + 5));
+    }
+    if (min >= max) return { min: 0, max: 100 };
+    return { min, max };
+  }, [zoomY, dailySeries]);
+
+  const yScale = (val: number) => {
+    const min = yDomain.min;
+    const max = yDomain.max;
+    const range = Math.max(1, max - min);
+    return 180 - ((val - min) / range) * 160; // 20..180
+  };
+
+  // Ticks y líneas de referencia
+  const gridLines = useMemo(() => {
+    const ticks = zoomY ? [0, 1, 2, 3, 4].map(i => yDomain.min + (i * (yDomain.max - yDomain.min)) / 4) : [0, 25, 50, 75, 100];
+    return ticks.map(v => ({
+      value: v,
+      bottomPct: ((v - yDomain.min) / Math.max(1, (yDomain.max - yDomain.min))) * 100,
+      label: `${Math.round(v)}%`,
+    }));
+  }, [zoomY, yDomain.min, yDomain.max]);
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center justify-between">
-          <span>{t('courseComparison', 'Comparación de Cursos')}</span>
+        <CardTitle className="flex items-center justify-between gap-2">
+          <span className="truncate" title={titleFiltersSummary ? `${t('courseComparison', 'Comparación de Cursos')} — ${titleFiltersSummary}` : t('courseComparison', 'Comparación de Cursos')}>
+            {t('courseComparison', 'Comparación de Cursos')}{titleFiltersSummary ? ` — ${titleFiltersSummary}` : ''}
+          </span>
           <div className="flex items-center gap-2">
-            <select 
-              value={comparisonType}
-              onChange={(e) => setComparisonType(e.target.value as 'notas' | 'asistencia')}
-              className="text-xs border rounded px-2 py-1 bg-background"
+            <div className="relative">
+              <select 
+                value={comparisonType}
+                onChange={(e) => setComparisonType(e.target.value as 'notas' | 'asistencia')}
+                className="appearance-none text-xs md:text-sm border border-muted-foreground/30 rounded-md pl-3 pr-9 py-1.5 bg-background text-foreground/90 focus:outline-none focus:ring-2 focus:ring-rose-500 shadow-sm min-w-[120px] whitespace-nowrap"
+                style={{ WebkitAppearance: 'none', MozAppearance: 'none', backgroundImage: 'none' }}
+                aria-label={t('metric','Métrica')}
+                title={t('metric','Métrica')}
+              >
+                <option value="notas">Notas</option>
+                <option value="asistencia">Asistencia</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/70" />
+            </div>
+            <button
+              type="button"
+              onClick={() => setZoomY(z => !z)}
+              className="inline-flex items-center gap-1 rounded-md border border-muted-foreground/30 px-2 py-1 text-xs md:text-sm bg-background text-foreground/90 hover:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-rose-500"
+              title={zoomY ? 'Restaurar escala' : 'Zoom a los datos'}
+              aria-label={zoomY ? 'Restaurar escala' : 'Zoom a los datos'}
             >
-              <option value="notas">Notas</option>
-              <option value="asistencia">Asistencia</option>
-            </select>
+              {zoomY ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+              <span className="hidden sm:inline">{zoomY ? 'Restaurar' : 'Zoom'}</span>
+            </button>
           </div>
         </CardTitle>
       </CardHeader>
       <CardContent>
-        {data.length > 0 ? (
+  {dailySeries && dailySeries.length > 0 ? (
           <div className="h-56 relative">
-            {/* Fondo del gráfico */}
+            {/* Fondo del gráfico + líneas de referencia */}
             <div className="absolute inset-0 border border-border/20 rounded">
-              {/* Líneas de referencia horizontales */}
-              {[0, 25, 50, 75, 100].map(pct => (
-                <div 
-                  key={pct}
+              {gridLines.map(gl => (
+                <div
+                  key={`gl-${gl.value}`}
                   className="absolute w-full border-t border-border/10"
-                  style={{ bottom: `${pct}%` }}
+                  style={{ bottom: `${gl.bottomPct}%` }}
                 />
               ))}
             </div>
 
             {/* Gráfico de líneas */}
-            <svg className="w-full h-full relative z-10" viewBox="0 0 400 200">
-              {/* Línea conectando todos los puntos */}
-              <path
-                d={`M ${multiLineData.map((point, idx) => {
-                  const x = (idx / (multiLineData.length - 1 || 1)) * 360 + 20;
-                  const y = 180 - ((point.y / maxValue) * 160);
+      <svg className="w-full h-full relative z-10" viewBox="0 0 400 200">
+              {dailySeries.map((serie, sIdx) => {
+                const pathD = serie.values.map((val, idx) => {
+                  const x = (idx / (serie.values.length - 1 || 1)) * 360 + 20;
+          const y = yScale(val);
                   return `${idx === 0 ? 'M' : 'L'} ${x} ${y}`;
-                }).join(' ')}`}
-                fill="none"
-                stroke={colors[0]}
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-
-              {/* Puntos en cada posición */}
-              {multiLineData.map((point, idx) => {
-                const x = (idx / (multiLineData.length - 1 || 1)) * 360 + 20;
-                const y = 180 - ((point.y / maxValue) * 160);
-                const color = colors[idx % colors.length];
-                
+                }).join(' ');
+                const color = colors[sIdx % colors.length];
                 return (
-                  <g key={idx}>
-                    <circle
-                      cx={x}
-                      cy={y}
-                      r="6"
-                      fill={color}
-                      stroke="white"
-                      strokeWidth="2"
-                      className="cursor-pointer hover:r-8 transition-all"
-                    />
-                    {/* Tooltip en hover */}
-                    <title>
-                      {point.label}: {comparisonType === 'notas' 
-                        ? `${point.y.toFixed(1)}/20 (${Math.round((point.y/20)*100)}%)`
-                        : `${Math.round(point.y * 5)}%`
-                      }
-                    </title>
+                  <g key={sIdx}>
+                    <path d={`${pathD}`} fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+                    {serie.values.map((val, idx) => {
+                      const x = (idx / (serie.values.length - 1 || 1)) * 360 + 20;
+            const y = yScale(val);
+                      return (
+                        <g key={idx}>
+                          <circle cx={x} cy={y} r="3.5" fill={color} stroke="white" strokeWidth="1.5" className="cursor-pointer" />
+                          <title>{`${serie.label} • ${dailyLabels[idx]}: ${Math.round(val)}%`}</title>
+                        </g>
+                      );
+                    })}
                   </g>
                 );
               })}
             </svg>
 
-            {/* Etiquetas del eje Y */}
-            <div className="absolute left-0 top-0 h-full flex flex-col justify-between py-2 text-xs text-muted-foreground">
-              {comparisonType === 'notas' ? (
-                <>
-                  <span>20</span>
-                  <span>15</span>
-                  <span>10</span>
-                  <span>5</span>
-                  <span>0</span>
-                </>
-              ) : (
-                <>
-                  <span>100%</span>
-                  <span>75%</span>
-                  <span>50%</span>
-                  <span>25%</span>
-                  <span>0%</span>
-                </>
-              )}
+            {/* Etiquetas del eje Y (alineadas a gridLines) */}
+            <div className="absolute left-0 top-0 h-full w-12 text-xs text-muted-foreground select-none">
+              {gridLines.map(gl => (
+                <div key={`yl-${gl.value}`} className="absolute -translate-y-1/2" style={{ bottom: `${gl.bottomPct}%` }}>
+                  {gl.label}
+                </div>
+              ))}
+            </div>
+            {/* Etiquetas del eje X (espaciadas) */}
+      <div className="absolute bottom-1 left-6 right-4 flex justify-between text-[10px] text-muted-foreground">
+              {(() => {
+        const n = dailyLabels.length;
+                if (n === 0) return null;
+                const tickIdx = [0, Math.floor(n*0.25), Math.floor(n*0.5), Math.floor(n*0.75), n-1];
+                const seen = new Set<number>();
+                return tickIdx.map(i => { const idx = Math.max(0, Math.min(n-1, i)); if (seen.has(idx)) return <span key={`s${i}`}></span>; seen.add(idx); return <span key={idx}>{dailyLabels[idx]}</span>; });
+              })()}
             </div>
           </div>
         ) : (
@@ -169,15 +404,12 @@ function CourseComparisonChart({
         )}
 
         {/* Leyenda */}
-        {data.length > 0 && (
+    {dailySeries && dailySeries.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-3 justify-center">
-            {data.map((item, idx) => (
-              <div key={idx} className="flex items-center gap-2">
-                <div 
-                  className="w-3 h-3 rounded-full" 
-                  style={{ backgroundColor: colors[idx % colors.length] }}
-                />
-                <span className="text-xs text-muted-foreground">{item.label}</span>
+      {dailySeries.map((s, idx) => (
+              <div key={s.label+idx} className="flex items-center gap-2">
+                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: colors[idx % colors.length] }} />
+                <span className="text-xs text-muted-foreground">{s.label}</span>
               </div>
             ))}
           </div>
@@ -745,6 +977,10 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
       return byLink || byOwner;
   }).filter(inWindow).filter(matchFilters);
     const gradedSubs = teacherSubs.filter(s => typeof s.grade === 'number' || s.isGraded === true);
+    const allGradedSubs = submissions
+      .filter(inWindow)
+      .filter(matchFilters)
+      .filter(s => typeof s.grade === 'number' || s.isGraded === true);
     const rawVal = (s: any) => (typeof s.grade === 'number' ? s.grade : (s.score ?? 0));
     const norm100 = (s: any) => {
       const v = rawVal(s);
@@ -756,7 +992,7 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
     const avgScore100 = gradedSubs.length > 0
       ? (gradedSubs.reduce((acc, s) => acc + norm100(s), 0) / gradedSubs.length)
       : undefined;
-    const avgScore20 = typeof avgScore100 === 'number' ? avgScore100 / 5 : undefined;
+  const avgScore20 = typeof avgScore100 === 'number' ? avgScore100 / 5 : undefined;
 
     // ASISTENCIA
     const attendance: any[] = read('smart-student-attendance');
@@ -811,69 +1047,113 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
       ? Math.max(...Object.values(byStudent).map(x => (x.sum / x.n) / 5))
       : undefined;
 
-    // Promedio por curso (0-20) para "Comparación de Cursos"
-    const byCourse: Record<string, { sum: number; n: number }> = {};
-    gradedSubs.forEach(s => {
-      const course = s.course || s.courseId || s.sectionId || '—';
-      const sc = norm100(s);
-      if (!byCourse[course]) byCourse[course] = { sum: 0, n: 0 };
-      byCourse[course].sum += sc; byCourse[course].n += 1;
-    });
-    let courseAvg20 = Object.entries(byCourse)
-      .map(([label, v]) => ({ label, avg20: (v.sum / Math.max(1, v.n)) / 5 }))
-      .sort((a, b) => b.avg20 - a.avg20)
-      .slice(0, 5);
+  // Dataset de comparación en % según filtros (nivel/curso/sección)
 
-    // Si no hay datos reales, generar datos simulados para visualización
-    if (courseAvg20.length === 0) {
-      let sampleCourses = [];
-      
-      // Si hay filtro por curso específico, mostrar por secciones
-      if (filters?.courseId && filters.courseId !== 'all') {
-        sampleCourses = [
-          { label: 'Sección A', avg20: 16.2, attendance: 94 },
-          { label: 'Sección B', avg20: 15.8, attendance: 91 },
-          { label: 'Sección C', avg20: 14.9, attendance: 88 },
-          { label: 'Sección D', avg20: 15.5, attendance: 92 },
+    type CompItem = { label: string; avgPct: number; attendancePct?: number };
+
+  const ordinalBasica = (n: number) => ({ 1: '1ero', 2: '2do', 3: '3ro', 4: '4to', 5: '5to', 6: '6to', 7: '7mo', 8: '8vo' } as Record<number,string>)[n] || `${n}º`;
+  const ordinalMedia = (n: number) => ({ 1: '1ro', 2: '2do', 3: '3ro', 4: '4to' } as Record<number,string>)[n] || `${n}º`;
+  const labelForBasica = (n: number, short = false) => short ? ordinalBasica(n) : `${ordinalBasica(n)} Básico`;
+  const labelForMedia = (n: number, short = false) => short ? ordinalMedia(n) : `${ordinalMedia(n)} Medio`;
+    const getCourseMeta = (courseId?: string) => coursesAll.find((c: any) => String(c?.id) === String(courseId));
+    const getSectionMeta = (sectionId?: string) => sectionsAll.find((s: any) => String(s?.id || s?.sectionId) === String(sectionId));
+    const getCourseLevel = (courseId?: string): Level | undefined => {
+      const c = getCourseMeta(courseId);
+      return (c?.level as Level) || undefined;
+    };
+    const getCourseGradeNum = (courseId?: string): number | undefined => {
+      const c = getCourseMeta(courseId);
+      const name: string = c?.gradeName || c?.fullName || c?.displayName || c?.longName || c?.label || c?.name || '';
+      const m = name.match(/(\d{1,2})/);
+      const n = m ? parseInt(m[1], 10) : undefined;
+      if (!n) return undefined;
+      // limitar por nivel
+      const lvl = getCourseLevel(courseId);
+      if (lvl === 'basica' && (n < 1 || n > 8)) return undefined;
+      if (lvl === 'media' && (n < 1 || n > 4)) return undefined;
+      return n;
+    };
+    const csOf = (s: any): { courseId?: string; sectionId?: string } => {
+      const cs = s?.courseSectionId || s?.course;
+      if (typeof cs === 'string' && cs.includes('-')) {
+        const parts = cs.split('-');
+        return { courseId: parts.slice(0, parts.length - 1).join('-'), sectionId: parts[parts.length - 1] };
+      }
+      return { courseId: s?.courseId || s?.course, sectionId: s?.sectionId || s?.section };
+    };
+    const avgPctOfSubs = (subs: any[]): number => {
+      if (!subs.length) return 0;
+      const arr = subs.map(norm100);
+      return arr.reduce((a, b) => a + b, 0) / arr.length;
+    };
+
+    let comparisonDataPct: CompItem[] = [];
+
+  // Base de datos para comparación: si no hay datos del profesor, usar todos
+  const baseSubs = gradedSubs.length > 0 ? gradedSubs : allGradedSubs;
+
+  if (filters?.sectionId) {
+      // Caso 5 y 6: una sección -> solo ese curso-sección
+      const sec = getSectionMeta(filters.sectionId);
+      const courseId = sec?.courseId || (sec?.course && (sec.course.id || sec.courseId));
+      const course = getCourseMeta(courseId);
+      const courseLabel = (course?.gradeName || course?.name || 'Curso');
+      const secName = (sec?.fullName || sec?.displayName || sec?.longName || sec?.label || sec?.name || '').replace(/.*\bSecci[óo]n\s*/i, '') || '—';
+      const label = `${courseLabel} ${secName}`.trim();
+      const subs = baseSubs.filter(s => (csOf(s).sectionId || '') === String(filters.sectionId));
+      const avgPct = avgPctOfSubs(subs);
+      comparisonDataPct = [{ label, avgPct }];
+    } else if (filters?.courseId) {
+      // Caso 4: curso seleccionado -> todas las secciones disponibles
+      const secs = sectionsAll.filter((s: any) => String(s?.courseId || s?.course?.id || s?.courseId) === String(filters.courseId));
+      comparisonDataPct = secs.map((sec: any) => {
+        const secId = String(sec?.id || sec?.sectionId);
+        const secName = (sec?.fullName || sec?.displayName || sec?.longName || sec?.label || sec?.name || '').replace(/.*\bSecci[óo]n\s*/i, '') || '—';
+        const course = getCourseMeta(filters.courseId);
+        const courseLabel = (course?.gradeName || course?.name || 'Curso');
+        const fullLabel = `${courseLabel} ${secName}`.trim();
+        const subs = baseSubs.filter(s => String(csOf(s).sectionId || '') === secId);
+        return { label: fullLabel, avgPct: avgPctOfSubs(subs) };
+      });
+      // Ordenar por nombre de sección
+      comparisonDataPct.sort((a, b) => a.label.localeCompare(b.label, 'es'));
+      if (comparisonDataPct.length === 0) {
+        // fallback simple
+        comparisonDataPct = [{ label: 'A', avgPct: 82 }, { label: 'B', avgPct: 78 }];
+      }
+    } else if (filters?.level) {
+      // Caso 3: nivel seleccionado -> todos los cursos del nivel (1..8 o 1..4)
+      const range = filters.level === 'basica' ? [...Array(8)].map((_, i) => i + 1) : [...Array(4)].map((_, i) => i + 1);
+      const items: CompItem[] = [];
+      range.forEach(n => {
+        // Leyenda corta: 1ero, 2do, 3ro… (requisito 1)
+        const label = filters.level === 'basica' ? labelForBasica(n, true) : labelForMedia(n, true);
+        // cursos que pertenecen a ese grado
+        const courseIds = coursesAll
+          .filter((c: any) => (c?.level === filters.level) && getCourseGradeNum(c?.id) === n)
+          .map((c: any) => String(c.id));
+        const subs = baseSubs.filter(s => courseIds.includes(String(csOf(s).courseId || '')));
+        const avgPct = avgPctOfSubs(subs);
+        items.push({ label, avgPct });
+      });
+      comparisonDataPct = items;
+    } else {
+      // Caso 2: sin selección -> promedio por nivel (básica vs media)
+      const basicCourseIds = coursesAll.filter((c: any) => c?.level === 'basica').map((c: any) => String(c.id));
+      const highCourseIds = coursesAll.filter((c: any) => c?.level === 'media').map((c: any) => String(c.id));
+      const subsBasica = baseSubs.filter(s => basicCourseIds.includes(String(csOf(s).courseId || '')));
+      const subsMedia = baseSubs.filter(s => highCourseIds.includes(String(csOf(s).courseId || '')));
+      comparisonDataPct = [
+        { label: 'Básica', avgPct: avgPctOfSubs(subsBasica) },
+        { label: 'Media', avgPct: avgPctOfSubs(subsMedia) },
+      ];
+      // si ambas están en 0, fallback suave
+      if (comparisonDataPct.every(x => !x.avgPct)) {
+        comparisonDataPct = [
+          { label: 'Básica', avgPct: 84 },
+          { label: 'Media', avgPct: 78 },
         ];
-      } else {
-        // Mostrar por cursos
-        sampleCourses = [
-          { label: '4to Básico A', avg20: 16.8, attendance: 95 },
-          { label: '3ro Básico B', avg20: 15.2, attendance: 89 },
-          { label: '5to Básico A', avg20: 14.6, attendance: 92 },
-          { label: '2do Básico C', avg20: 13.9, attendance: 87 },
-          { label: '1ro Medio A', avg20: 12.4, attendance: 85 }
-        ];
       }
-      
-      // Filtrar cursos según los filtros activos (solo si no es filtro por curso específico)
-      if (!filters?.courseId || filters.courseId === 'all') {
-        if (filters?.level === 'basica') {
-          sampleCourses = sampleCourses.filter(c => c.label.includes('Básico'));
-        } else if (filters?.level === 'media') {
-          sampleCourses = sampleCourses.filter(c => c.label.includes('Medio'));
-        }
-      }
-      
-      // Ajustar datos según el semestre
-      if (filters?.semester === 'S1') {
-        // Primer semestre: mejores notas y asistencia
-        sampleCourses = sampleCourses.map(c => ({
-          ...c,
-          avg20: Math.min(20, c.avg20 + 1.5),
-          attendance: Math.min(100, c.attendance + 3)
-        }));
-      } else if (filters?.semester === 'S2') {
-        // Segundo semestre: notas y asistencia ligeramente menores
-        sampleCourses = sampleCourses.map(c => ({
-          ...c,
-          avg20: Math.max(10, c.avg20 - 0.8),
-          attendance: Math.max(70, c.attendance - 4)
-        }));
-      }
-      
-      courseAvg20 = sampleCourses.slice(0, 5);
     }
 
     // Promedio mensual (últimos 5 meses) 0-20 para "Notas por Fecha"
@@ -915,7 +1195,7 @@ function useTeacherStats(username?: string, period: Period = '30d', filters?: St
   approvedCount,
   failedCount,
   topStudentAvg20,
-  courseAvg20,
+  comparisonDataPct,
   monthlyAvg20,
   monthlyLabels,
       _debug: refreshTick,
@@ -1608,7 +1888,7 @@ export default function TeacherStatisticsPage() {
   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" data-section>
         {/* Comparación de Cursos (líneas) */}
         <CourseComparisonChart 
-          data={stats.courseAvg20 ?? []} 
+          data={stats.comparisonDataPct ?? []} 
           filters={{
             courseSectionId: selectedCourse !== 'all' ? selectedCourse : undefined,
             level: selectedLevel !== 'all' ? selectedLevel as Level : undefined,
@@ -1616,6 +1896,7 @@ export default function TeacherStatisticsPage() {
             sectionId: adminSection !== 'all' ? adminSection : undefined,
             semester: semester !== 'all' ? semester as Exclude<Semester, 'all'> : undefined,
           }}
+          period={period}
         />
 
         {/* Notas por Fecha (línea) */}
