@@ -28,18 +28,26 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { LocalStorageManager, UsernameGenerator, EducationCodeGenerator } from '@/lib/education-utils';
+import { getGradingConfig } from '@/lib/grading';
 import { getAllAvailableSubjects, SubjectColor } from '@/lib/subjects-colors';
 import { SystemConfig } from '@/types/education';
+import { validateRut, cleanRut } from '@/lib/rut';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { UserFormDialog } from './UserFormDialog';
 
 export default function Configuration() {
   const { toast } = useToast();
   const { translate } = useLanguage();
+  const t = (key: string, fallback?: string) => {
+    const v = translate(key);
+    return v === key ? (fallback ?? key) : v;
+  };
   const [config, setConfig] = useState<SystemConfig>({
     allowMultipleTeachersPerSubject: false,
     maxStudentsPerSection: 30,
     autoGenerateUsernames: true,
-    defaultPasswordLength: 8
+  defaultPasswordLength: 8,
+  grading: undefined
   });
   const [isLoading, setIsLoading] = useState(false);
   const [showResetDialog, setShowResetDialog] = useState(false);
@@ -50,12 +58,26 @@ export default function Configuration() {
   const [pendingImportData, setPendingImportData] = useState<any | null>(null);
   const [pendingImportInput, setPendingImportInput] = useState<HTMLInputElement | null>(null);
   const [refreshUsers, setRefreshUsers] = useState(0); // State to trigger user list refresh
+  // Estado para carga masiva por Excel
+  const [isExcelProcessing, setIsExcelProcessing] = useState(false);
+  // Resumen visible del último resultado de importación por Excel
+  const [excelImportSummary, setExcelImportSummary] = useState<{
+    admins: number;
+    teachers: number;
+    students: number;
+    errors: number;
+    errorMessages?: string[];
+    timestamp: string;
+  } | null>(null);
+  // Control de ventana emergente para el resumen de carga Excel
+  const [showExcelSummaryDialog, setShowExcelSummaryDialog] = useState(false);
 
   // Form state for creating new user
   const [createUserFormData, setCreateUserFormData] = useState({
     name: '',
     email: '',
     role: 'student' as 'student' | 'teacher' | 'admin',
+  rut: '',
     username: '',
     password: '',
     confirmPassword: '',
@@ -214,6 +236,11 @@ export default function Configuration() {
       if (Object.keys(storedConfig).length > 0) {
         setConfig({ ...config, ...storedConfig });
       }
+      // Asegurar que grading tenga defaults visibles en UI
+      try {
+        const g = getGradingConfig();
+        setConfig(prev => ({ ...prev, grading: { ...g } } as any));
+      } catch {}
       
       // Load available options for form dropdowns
       const courses = LocalStorageManager.getCourses();
@@ -909,6 +936,301 @@ export default function Configuration() {
     }
   };
 
+  // ==========================
+  // 📥 CARGA MASIVA POR EXCEL
+  // ==========================
+  const downloadUsersExcelTemplate = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const headers = ['role','name','rut','email','username','password','course','section','subjects'];
+      const example = [
+        ['student','Juan Pérez','12345678-9','juan@example.com','','','1ro Básico','A',''],
+  // Para profesores usa abreviaturas: MAT, LEN, HIST, CIEN, etc.
+  ['teacher','Ana López','11111111-1','ana@example.com','','','','','MAT, LEN'],
+        ['admin','Admin Colegio','99999999-9','admin@example.com','admin','','','','']
+      ];
+      const aoa = [headers, ...example];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Users');
+      XLSX.writeFile(wb, 'users-template.xlsx');
+    } catch (e) {
+      toast({
+        title: translate('configExportErrorTitle') || 'Error en exportación',
+        description: 'No se pudo generar la plantilla Excel',
+        variant: 'destructive'
+      });
+    }
+  };
+
+  const handleBulkExcelUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setIsExcelProcessing(true);
+    try {
+      const XLSX = await import('xlsx');
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data, { type: 'array' });
+      const sheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+      // Normalizador para comparar nombres con y sin tildes/símbolos
+      const normalize = (s: string) => String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '') // quitar diacríticos
+        .replace(/[º°]/g, '') // remover símbolos ordinales
+        .replace(/(\d+)\s*(ro|do|to)/g, '$1') // 1ro/2do/4to -> 1/2/4
+        .replace(/\s+/g, ' ') // colapsar espacios
+        .trim();
+
+      // utilitario para obtener propiedad por múltiples alias
+      const getByAliases = (obj: any, aliases: string[]) => {
+        const key = Object.keys(obj).find(k => aliases.includes(k.trim().toLowerCase()));
+        return key ? String(obj[key]).trim() : '';
+      };
+
+      // Cargar datos actuales
+  const courses: any[] = LocalStorageManager.getCourses();
+  const sections: any[] = LocalStorageManager.getSections();
+  const students: any[] = LocalStorageManager.getStudents();
+  const teachers: any[] = LocalStorageManager.getTeachers();
+      const admins: any[] = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
+      const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+
+      let createdStudents = 0;
+      let createdTeachers = 0;
+      let createdAdmins = 0;
+      let errors: string[] = [];
+
+      const isUsernameTaken = (u: string) => {
+        return [...students, ...teachers, ...admins, ...allUsers].some((x: any) => x.username === u);
+      };
+
+      const ensureUsername = (name: string, desired?: string) => {
+        let username = (desired || '').trim();
+        if (!username) username = UsernameGenerator.generateFromName(name, 'student');
+        if (isUsernameTaken(username)) {
+          const base = UsernameGenerator.generateFromName(name, 'student');
+          let attempt = base;
+          let i = 1;
+          while (isUsernameTaken(attempt) && i < 1000) {
+            attempt = `${base}${i}`;
+            i++;
+          }
+          username = attempt;
+        }
+        return username;
+      };
+
+      const normRole = (r: string) => {
+        const v = r.toLowerCase();
+        if (['student','estudiante'].includes(v)) return 'student';
+        if (['teacher','profesor','docente'].includes(v)) return 'teacher';
+        if (['admin','administrador'].includes(v)) return 'admin';
+        return '';
+      };
+
+      const availableSubjectsAll = getAllAvailableSubjects();
+      const subjectsCatalog = availableSubjectsAll.map(s => s.name.toLowerCase());
+      const abbrToName = new Map<string, string>(); // abrev -> nombre
+      const nameToName = new Map<string, string>(); // nombre (lower) -> nombre
+      const normNameToName = new Map<string, string>(); // nombre normalizado -> nombre
+      availableSubjectsAll.forEach(s => {
+        if (s.abbreviation) abbrToName.set(String(s.abbreviation).toLowerCase(), s.name);
+        nameToName.set(s.name.toLowerCase(), s.name);
+        normNameToName.set(normalize(s.name), s.name);
+      });
+
+      // Sinónimos y abreviaturas frecuentes
+      const synonyms: Record<string, string> = {
+        // Matemáticas
+        'mat': 'mat', 'matematica': 'mat', 'matematicas': 'mat', 'matemáticas': 'mat',
+        // Lenguaje
+        'len': 'len', 'leng': 'len', 'lenguaje': 'len', 'lengua': 'len',
+        // Historia
+        'his': 'his', 'hist': 'his', 'histo': 'his', 'historia': 'his',
+        // Ciencias Naturales
+        'cnt': 'cnt', 'cn': 'cnt', 'ciencias': 'cnt', 'ciencias naturales': 'cnt',
+        // Inglés
+        'ing': 'ing', 'ingles': 'ing', 'inglés': 'ing',
+        // Educación Física
+        'efi': 'efi', 'educacion fisica': 'efi', 'educación física': 'efi', 'ed fisica': 'efi',
+        // Música
+        'mus': 'mus', 'musica': 'mus', 'música': 'mus',
+        // Artes Visuales
+        'art': 'art', 'artes': 'art', 'artes visuales': 'art',
+        // Tecnología
+        'tec': 'tec', 'tecnologia': 'tec', 'tecnología': 'tec',
+        // Religión
+        'rel': 'rel', 'religion': 'rel', 'religión': 'rel'
+      };
+
+      const parseSubjectsToNames = (subjectsStr: string): string[] => {
+        if (!subjectsStr || !subjectsStr.trim()) return [];
+        return subjectsStr
+          .split(',')
+          .map(t => t.trim())
+          .filter(Boolean)
+          .map(t => {
+            const key = normalize(t);
+            const mapped = synonyms[key] || key; // mapped puede ser abrev o nombre normalizado
+            // 1) probar como abreviatura
+            if (abbrToName.has(mapped)) return abbrToName.get(mapped)!;
+            // 2) probar como nombre exacto lower
+            if (nameToName.has(mapped)) return nameToName.get(mapped)!;
+            // 3) probar como nombre normalizado
+            if (normNameToName.has(mapped)) return normNameToName.get(mapped)!;
+            return '';
+          })
+          .filter(Boolean);
+      };
+
+      let rowIndex = 1; // para mensajes (1 = encabezado), datos inician en 2
+      for (const row of rows) {
+        rowIndex++;
+        const role = normRole(getByAliases(row, ['role','rol']));
+        const name = getByAliases(row, ['name','nombre']);
+        const rut = cleanRut(getByAliases(row, ['rut']));
+        const email = getByAliases(row, ['email','correo']);
+        const username = ensureUsername(name, getByAliases(row, ['username','usuario']));
+        const password = getByAliases(row, ['password','contraseña','contrasena']);
+        const courseName = getByAliases(row, ['course','curso']);
+        const sectionName = getByAliases(row, ['section','sección','seccion']);
+        const subjectsStr = getByAliases(row, ['subjects','asignaturas']);
+
+        if (!role || !name || !rut) {
+          errors.push(`Fila inválida (faltan role/name/rut): ${JSON.stringify(row)}`);
+          continue;
+        }
+
+        const baseUser = {
+          id: (crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`) as string,
+          username,
+          name,
+          email,
+          rut,
+          role,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date()
+        } as any;
+
+        if (role === 'student') {
+          const wantedCourseNorm = normalize(courseName);
+          const course = courses.find((c: any) => normalize(c.name || '') === wantedCourseNorm);
+          if (!course) {
+            const disponibles = courses.map((c:any)=>c.name).join(', ');
+            errors.push(`Fila ${rowIndex}: Curso no encontrado "${courseName}" para ${name}. Disponibles: ${disponibles}`);
+            continue;
+          }
+          const wantedSectionNorm = normalize(sectionName);
+          const section = sections.find((s: any) => s.courseId === course.id && normalize(s.name || '') === wantedSectionNorm);
+          if (!section) {
+            const seccDisponibles = sections.filter((s:any)=>s.courseId===course.id).map((s:any)=>s.name).join(', ');
+            errors.push(`Fila ${rowIndex}: Sección no encontrada "${sectionName}" para ${name} (curso ${course.name}). Disponibles: ${seccDisponibles || 'Ninguna'}`);
+            continue;
+          }
+          // Estudiante: si subjects está vacío, habilitar todas las asignaturas; si no, usar las declaradas
+          const allowedSubjects = subjectsStr && subjectsStr.trim()
+            ? parseSubjectsToNames(subjectsStr)
+            : availableSubjectsAll.map(s => s.name);
+          const newStudent = {
+            ...baseUser,
+            uniqueCode: EducationCodeGenerator.generateStudentCode(),
+            role: 'student',
+            courseId: course.id,
+            sectionId: section.id,
+            allowedSubjects
+          };
+          students.push(newStudent);
+          createdStudents++;
+        } else if (role === 'teacher') {
+          // Profesores: permitir abreviaturas (MAT, LEN, HIST, etc.) o nombres completos
+          const selectedSubjects = parseSubjectsToNames(subjectsStr);
+          if (selectedSubjects.length === 0) {
+            errors.push(`Profesor sin asignaturas válidas: ${name}`);
+          }
+          const newTeacher = {
+            ...baseUser,
+            uniqueCode: EducationCodeGenerator.generateTeacherCode(),
+            role: 'teacher',
+            assignedSections: [],
+            selectedSubjects
+          };
+          teachers.push(newTeacher);
+          createdTeachers++;
+        } else if (role === 'admin') {
+          const newAdmin = {
+            ...baseUser,
+            uniqueCode: EducationCodeGenerator.generateAdminCode(),
+            role: 'admin',
+            displayName: name,
+            activeCourses: [],
+            password
+          };
+          admins.push(newAdmin);
+          createdAdmins++;
+        } else {
+          errors.push(`Rol desconocido: ${getByAliases(row, ['role','rol'])}`);
+          continue;
+        }
+
+        // Guardar también en arreglo de usuarios principal
+        allUsers.push({ ...baseUser, password });
+      }
+
+      // Persistir cambios
+      LocalStorageManager.setStudents(students);
+      LocalStorageManager.setTeachers(teachers);
+      localStorage.setItem('smart-student-administrators', JSON.stringify(admins));
+      localStorage.setItem('smart-student-users', JSON.stringify(allUsers));
+
+      // Recalcular contadores de secciones si agregamos estudiantes
+      try {
+        if (createdStudents > 0 && typeof window.regenerarAsignacionesDinamicas === 'function') {
+          window.regenerarAsignacionesDinamicas();
+        }
+      } catch {}
+
+      toast({
+        title: 'Carga masiva completada',
+        description: `Estudiantes: ${createdStudents}, Profesores: ${createdTeachers}, Admins: ${createdAdmins}. Errores: ${errors.length}`,
+        variant: errors.length ? 'destructive' : 'default'
+      });
+
+      // Guardar resumen para mostrarlo debajo de los botones
+      setExcelImportSummary({
+        admins: createdAdmins,
+        teachers: createdTeachers,
+        students: createdStudents,
+        errors: errors.length,
+        errorMessages: errors,
+        timestamp: new Date().toISOString()
+      });
+  // Abrir ventana emergente con el resultado
+  setShowExcelSummaryDialog(true);
+
+      if (errors.length) {
+        console.warn('[EXCEL IMPORT] Detalles:', errors);
+      }
+
+      setRefreshUsers(prev => prev + 1);
+    } catch (e) {
+      console.error('Error al importar Excel:', e);
+      toast({
+        title: 'Error al importar Excel',
+        description: 'Revisa el formato del archivo. Usa la plantilla recomendada.',
+        variant: 'destructive'
+      });
+    } finally {
+      setIsExcelProcessing(false);
+      // limpiar input
+      event.target.value = '';
+    }
+  };
+
   // ✅ NUEVA FUNCIÓN: Reparar usuarios existentes con campos faltantes
   const repairExistingUsers = () => {
     try {
@@ -1123,6 +1445,25 @@ export default function Configuration() {
         return;
       }
 
+      // RUT validation (required for all users)
+  const rut = cleanRut((createUserFormData as any).rut?.trim() || '');
+      if (!rut) {
+        toast({
+          title: translate('userManagementValidationError') || 'Error de validación',
+          description: translate('userManagementRutRequired') || 'El RUT es requerido',
+          variant: 'destructive'
+        });
+        return;
+      }
+    if (!validateRut(rut)) {
+        toast({
+          title: translate('userManagementValidationError') || 'Error de validación',
+      description: translate('userManagementRutInvalid') || 'RUT inválido',
+          variant: 'destructive'
+        });
+        return;
+      }
+
       // Password validation for manual input
       if (!createUserFormData.autoGenerate) {
         if (!createUserFormData.username.trim() || !createUserFormData.password.trim()) {
@@ -1133,7 +1474,6 @@ export default function Configuration() {
           });
           return;
         }
-
         if (createUserFormData.password !== createUserFormData.confirmPassword) {
           toast({
             title: translate('error') || 'Error',
@@ -1178,6 +1518,7 @@ export default function Configuration() {
         username: username,
         name: createUserFormData.name.trim(),
         email: createUserFormData.email.trim(),
+  rut,
         role: createUserFormData.role,
         password: password, // ✅ Agregar password al baseUser
         displayName: createUserFormData.name.trim(), // ✅ Agregar displayName
@@ -1355,6 +1696,7 @@ export default function Configuration() {
     setCreateUserFormData({
       name: '',
       email: '',
+  rut: '',
       role: 'student',
       username: '',
       password: '',
@@ -1547,6 +1889,69 @@ export default function Configuration() {
             </div>
           </div>
 
+          {/* Escala de calificaciones */}
+          <div className="space-y-3 p-3 border rounded-lg">
+            <h4 className="font-medium">{t('gradingScaleTitle','Escala de calificaciones')}</h4>
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+              <div className="md:col-span-1">
+                <Label>{t('gradingMode','Modo')}</Label>
+                <Select
+                  value={(config.grading?.mode) || 'percent'}
+                  onValueChange={(v) => setConfig(prev => ({
+                    ...prev,
+                    grading: {
+                      mode: (v as any),
+                      min: prev.grading?.min ?? (v === 'percent' ? 0 : 1),
+                      max: prev.grading?.max ?? (v === 'percent' ? 100 : 7),
+                      passPercent: prev.grading?.passPercent ?? 60,
+                      label: prev.grading?.label ?? (v === 'percent' ? '%' : undefined)
+                    }
+                  }))}
+                >
+                  <SelectTrigger><SelectValue placeholder={t('gradingMode','Modo')} /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="percent">{t('gradingModePercent','Porcentaje (0–100)')}</SelectItem>
+                    <SelectItem value="numeric">{t('gradingModeNumeric','Numérica (p.ej. 1–7, 1–10)')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>{t('gradingMin','Mínimo')}</Label>
+                <Input
+                  type="number"
+                  value={config.grading?.min ?? (config.grading?.mode === 'numeric' ? 1 : 0)}
+                  onChange={(e)=> setConfig(prev => ({...prev, grading: { ...(prev.grading||{ mode: 'percent', min: 0, max: 100 }), min: Number(e.target.value) }}))}
+                />
+              </div>
+              <div>
+                <Label>{t('gradingMax','Máximo')}</Label>
+                <Input
+                  type="number"
+                  value={config.grading?.max ?? (config.grading?.mode === 'numeric' ? 7 : 100)}
+                  onChange={(e)=> setConfig(prev => ({...prev, grading: { ...(prev.grading||{ mode: 'percent', min: 0, max: 100 }), max: Number(e.target.value) }}))}
+                />
+              </div>
+              <div>
+                <Label>{t('gradingPassThreshold','Umbral Aprobación (%)')}</Label>
+                <Input
+                  type="number"
+                  min={0} max={100}
+                  value={config.grading?.passPercent ?? 60}
+                  onChange={(e)=> setConfig(prev => ({...prev, grading: { ...(prev.grading||{ mode: 'percent', min: 0, max: 100 }), passPercent: Number(e.target.value) }}))}
+                />
+              </div>
+              <div>
+                <Label>{t('gradingLabel','Etiqueta')}</Label>
+                <Input
+                  placeholder={config.grading?.mode === 'percent' ? '%' : `${config.grading?.min ?? ''}–${config.grading?.max ?? ''}`}
+                  value={config.grading?.label ?? ''}
+                  onChange={(e)=> setConfig(prev => ({...prev, grading: { ...(prev.grading||{ mode: 'percent', min: 0, max: 100 }), label: e.target.value }}))}
+                />
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">{t('gradingScaleNote','Esta escala afecta tareas, evaluaciones y gráficos. Los datos se normalizan internamente a porcentaje para cálculos.')}</p>
+          </div>
+
           <div className="pt-4 border-t">
             <Button 
               onClick={saveConfiguration}
@@ -1617,14 +2022,15 @@ export default function Configuration() {
               </div>
             </div>
 
+
             {/* ✅ NUEVA FUNCIONALIDAD: Validar Asignaciones */}
             <div className="p-4 border border-yellow-200 rounded-lg">
               <h4 className="font-medium mb-2 flex items-center text-yellow-600">
                 <CheckCircle className="w-4 h-4 mr-2" />
-                Validar Sistema
+                {translate('configValidateSystemTitle') || 'Validate System'}
               </h4>
               <p className="text-sm text-muted-foreground mb-3">
-                Verifica el estado de las asignaciones estudiante-sección
+                {translate('configValidateSystemDesc') || 'Check the status of student-section assignments'}
               </p>
               <Button 
                 onClick={() => {
@@ -1633,14 +2039,14 @@ export default function Configuration() {
                     const resultado = window.validarAsignacionesManualmente();
                     if (resultado.esValido) {
                       toast({
-                        title: 'Sistema válido',
-                        description: 'Todas las validaciones han pasado exitosamente',
+                        title: translate('configSystemValidTitle') || 'System valid',
+                        description: translate('configSystemValidDesc') || 'All validations passed successfully',
                         variant: 'default'
                       });
                     } else {
                       toast({
-                        title: 'Problemas detectados',
-                        description: `Se encontraron ${resultado.problemas.length} problemas en el sistema`,
+                        title: translate('configProblemsDetectedTitle') || 'Problems detected',
+                        description: `${translate('configProblemsDetectedDesc') || 'Problems found in the system'}: ${resultado.problemas.length}`,
                         variant: 'destructive'
                       });
                     }
@@ -1648,8 +2054,8 @@ export default function Configuration() {
                     window.validarDesdeAdmin();
                   } else {
                     toast({
-                      title: 'Función no disponible',
-                      description: 'Sistema de validación no cargado. Recarga la página.',
+                      title: translate('configFunctionUnavailableTitle') || 'Function not available',
+                      description: translate('configValidationNotLoadedDesc') || 'Validation system not loaded. Refresh the page.',
                       variant: 'destructive'
                     });
                   }
@@ -1658,7 +2064,7 @@ export default function Configuration() {
                 className="w-full border-yellow-300 text-yellow-700 hover:bg-yellow-50"
               >
                 <CheckCircle className="w-4 h-4 mr-2" />
-                Validar
+                {translate('configValidateButton') || 'Validate'}
               </Button>
             </div>
 
@@ -1666,10 +2072,10 @@ export default function Configuration() {
             <div className="p-4 border border-green-200 rounded-lg">
               <h4 className="font-medium mb-2 flex items-center text-green-600">
                 <RefreshCw className="w-4 h-4 mr-2" />
-                Auto-Corregir
+                {translate('configAutoFixTitle') || 'Auto-Correct'}
               </h4>
               <p className="text-sm text-muted-foreground mb-3">
-                Aplica corrección dinámica de asignaciones automáticamente
+                {translate('configAutoFixDesc') || 'Apply dynamic assignment correction automatically'}
               </p>
               <Button 
                 onClick={() => {
@@ -1678,8 +2084,8 @@ export default function Configuration() {
                     const resultado = window.regenerarAsignacionesDinamicas();
                     if (resultado.exito) {
                       toast({
-                        title: 'Corrección exitosa',
-                        description: `${resultado.asignacionesCreadas} asignaciones corregidas automáticamente`,
+                        title: translate('configAutoFixSuccessTitle') || 'Auto-correction applied',
+                        description: `${resultado.asignacionesCreadas} ${translate('configAutoFixSuccessDesc') || 'assignments corrected automatically'}`,
                         variant: 'default'
                       });
                       setTimeout(() => {
@@ -1687,8 +2093,8 @@ export default function Configuration() {
                       }, 1000);
                     } else {
                       toast({
-                        title: 'Error en corrección',
-                        description: resultado.mensaje,
+                        title: translate('configAutoFixErrorTitle') || 'Auto-correction error',
+                        description: translate('configAutoFixErrorDesc') || 'Auto-correction could not be completed',
                         variant: 'destructive'
                       });
                     }
@@ -1696,8 +2102,8 @@ export default function Configuration() {
                     window.aplicarCorreccionAutomatica();
                   } else {
                     toast({
-                      title: 'Función no disponible',
-                      description: 'Sistema de corrección no cargado. Recarga la página.',
+                      title: translate('configFunctionUnavailableTitle') || 'Function not available',
+                      description: translate('configAutoFixNotLoadedDesc') || 'Auto-correction system not loaded. Refresh the page.',
                       variant: 'destructive'
                     });
                   }
@@ -1706,18 +2112,18 @@ export default function Configuration() {
                 className="w-full border-green-300 text-green-700 hover:bg-green-50"
               >
                 <RefreshCw className="w-4 h-4 mr-2" />
-                Corregir
+                {translate('configAutoFixButton') || 'Fix'}
               </Button>
             </div>
 
             {/* Reset System */}
             <div className="p-4 border border-red-200 rounded-lg md:col-span-2 lg:col-span-4">
-              <h4 className="font-medium mb-2 flex items-center text-red-600">
+              <h4 className="font-medium mb-2 flex items-center text-green-600">
                 <AlertTriangle className="w-4 h-4 mr-2" />
-                {translate('configResetSystemTitle') || 'Reiniciar Sistema'}
+                {translate('configAutoFixTitle') || 'Auto-Correct'}
               </h4>
               <p className="text-sm text-muted-foreground mb-3">
-                {translate('configResetSystemDesc') || 'Elimina todos los datos del sistema (irreversible)'}
+                {translate('configAutoFixDesc') || 'Apply dynamic assignment correction automatically'}
               </p>
               
               <Dialog open={showResetDialog} onOpenChange={setShowResetDialog}>
@@ -1729,48 +2135,87 @@ export default function Configuration() {
                 </DialogTrigger>
                 <DialogContent>
                   <DialogHeader>
-                    <DialogTitle className="flex items-center text-red-600">
+                    <DialogTitle className="flex items-center">
                       <AlertTriangle className="w-5 h-5 mr-2" />
                       {translate('configConfirmResetTitle') || 'Confirmar Reinicio del Sistema'}
                     </DialogTitle>
                   </DialogHeader>
-                  <div className="space-y-4">
-                    <div className="p-4 bg-red-50 dark:bg-red-950 rounded-lg">
-                      <p className="text-sm">
-                        <strong>{translate('configResetWarningTitle') || '¡Advertencia!'}</strong> {translate('configResetWarningText') || 'Esta acción eliminará permanentemente:'}
-                      </p>
-                      <ul className="text-sm mt-2 space-y-1 list-disc list-inside">
-                        <li>{translate('configResetWarningItem1') || 'Todos los usuarios (estudiantes y profesores)'}</li>
-                        <li>{translate('configResetWarningItem2') || 'Toda la estructura académica (cursos, secciones, asignaturas)'}</li>
-                        <li>{translate('configResetWarningItem3') || 'Todas las asignaciones'}</li>
-                        <li>{translate('configResetWarningItem4') || 'Toda la configuración personalizada'}</li>
-                        <li>{translate('configResetWarningItem5') || 'Datos de tareas y evaluaciones existentes'}</li>
-                      </ul>
-                      <p className="text-sm mt-2 font-medium">
-                        {translate('configResetCannotUndo') || 'Esta acción no se puede deshacer.'}
-                      </p>
-                    </div>
+                  <div>
+                    <ul className="text-sm mt-2 space-y-1 list-disc list-inside">
+                      <li>{translate('configResetWarningItem1') || 'Todos los usuarios (estudiantes y profesores)'}</li>
+                      <li>{translate('configResetWarningItem2') || 'Todas las secciones y asignaciones'}</li>
+                      <li>{translate('configResetWarningItem3') || 'Contraseñas y datos de acceso'}</li>
+                    </ul>
+                    <p className="text-sm mt-2 font-medium">
+                      {translate('configResetCannotUndo') || 'Esta acción no se puede deshacer.'}
+                    </p>
+                  </div>
 
-                    <div className="flex gap-2">
-                      <Button
-                        variant="destructive"
-                        onClick={resetAllData}
-                        className="flex-1"
-                      >
-                        <Trash2 className="w-4 h-4 mr-2" />
-                        {translate('configConfirmResetButton') || 'Sí, reiniciar sistema'}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        onClick={() => setShowResetDialog(false)}
-                        className="flex-1"
-                      >
-                        {translate('configCancelButton') || 'Cancelar'}
-                      </Button>
-                    </div>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="destructive"
+                      onClick={resetAllData}
+                      className="flex-1"
+                    >
+                      <Trash2 className="w-4 h-4 mr-2" />
+                      {translate('configConfirmResetButton') || 'Sí, reiniciar sistema'}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setShowResetDialog(false)}
+                      className="flex-1"
+                    >
+                      {translate('configCancelButton') || 'Cancelar'}
+                    </Button>
                   </div>
                 </DialogContent>
               </Dialog>
+            </div>
+
+            {/* Carga masiva por Excel (mover al final) */}
+            <div className="p-4 border rounded-lg lg:col-span-4">
+              <h4 className="font-medium mb-2 flex items-center">
+                <Upload className="w-4 h-4 mr-2 text-purple-500" />
+                {translate('configBulkExcelTitle') || 'Bulk upload by Excel'}
+              </h4>
+              <p className="text-sm text-muted-foreground mb-3">
+                {translate('configBulkExcelDesc') || 'Download the template, fill in the users and upload it to create students, teachers, and administrators with basic assignments. If the "subjects" field is empty for a student, they will be enabled for all subjects in the course. For teachers, use subject abbreviations (e.g., MAT, LEN, HIST).'}
+              </p>
+              {/* Pasos sugeridos para evitar errores en la carga */}
+              <ol className="text-sm list-decimal ml-5 mb-3 text-muted-foreground">
+                <li>{translate('configBulkExcelStep1') || 'Create courses'}</li>
+                <li>{translate('configBulkExcelStep2') || 'Create sections'}</li>
+                <li>{translate('configBulkExcelStep3') || 'Then upload the information with the Excel'}</li>
+              </ol>
+              {/* input oculto fuera para permitir flex-1 en ambos botones */}
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={handleBulkExcelUpload}
+                className="hidden"
+                id="excel-file"
+              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Button 
+                  onClick={downloadUsersExcelTemplate}
+                  variant="outline"
+                  disabled={isExcelProcessing}
+                  className="flex-1"
+                >
+                  <Download className="w-4 h-4 mr-2" />
+                  {translate('configBulkExcelDownloadTpl') || 'Download template'}
+                </Button>
+                <Button 
+                  onClick={() => document.getElementById('excel-file')?.click()}
+                  variant="outline"
+                  disabled={isExcelProcessing}
+                  className="flex-1"
+                >
+                  <Upload className="w-4 h-4 mr-2" />
+                  {isExcelProcessing ? (translate('processing') || 'Processing...') : (translate('configBulkExcelUpload') || 'Upload Excel')}
+                </Button>
+              </div>
+
             </div>
           </div>
         </CardContent>
@@ -1867,7 +2312,7 @@ export default function Configuration() {
         refreshUsers={refreshUsers}
       />
 
-      {/* Modal de confirmación de importación (UI del proyecto) */}
+  {/* Modal de confirmación de importación (UI del proyecto) */}
       <Dialog open={showImportConfirmDialog} onOpenChange={setShowImportConfirmDialog}>
         <DialogContent>
           <DialogHeader>
@@ -1906,6 +2351,47 @@ export default function Configuration() {
               >
                 {translate('configConfirmImportButton') || 'Aceptar e importar'}
               </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Ventana emergente: Resultado de la última carga por Excel */}
+      <Dialog open={showExcelSummaryDialog} onOpenChange={setShowExcelSummaryDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center">
+              {excelImportSummary?.errors ? (
+                <AlertTriangle className="w-5 h-5 mr-2 text-orange-500" />
+              ) : (
+                <CheckCircle className="w-5 h-5 mr-2 text-green-600" />
+              )}
+              Resultado de la última carga
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            {excelImportSummary && (
+              <div className="text-sm space-y-1">
+                <div>Admins: <span className="font-semibold">{excelImportSummary.admins}</span></div>
+                <div>Profesores: <span className="font-semibold">{excelImportSummary.teachers}</span></div>
+                <div>Estudiantes: <span className="font-semibold">{excelImportSummary.students}</span></div>
+                <div>Errores: <span className={`font-semibold ${excelImportSummary.errors ? 'text-red-600' : ''}`}>{excelImportSummary.errors}</span></div>
+              </div>
+            )}
+            {excelImportSummary?.errors && excelImportSummary?.errorMessages?.length ? (
+              <div className="text-xs">
+                <div className="font-medium mb-1">Detalles de errores:</div>
+                <ul className="list-disc list-inside space-y-1 max-h-64 overflow-auto pr-2">
+                  {excelImportSummary.errorMessages.map((msg, idx) => (
+                    <li key={`excel-error-dialog-${idx}`} className="text-red-700 dark:text-red-300">
+                      {msg}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => setShowExcelSummaryDialog(false)}>Cerrar</Button>
             </div>
           </div>
         </DialogContent>
@@ -2030,9 +2516,13 @@ function UserManagementSection({
         }
       });
 
+      const rolePriority: Record<string, number> = { admin: 0, teacher: 1, student: 2 };
       const users = Array.from(userMap.values()).sort((a, b) => {
-        const nameA = a.name || '';
-        const nameB = b.name || '';
+        const pa = rolePriority[a.type] ?? 99;
+        const pb = rolePriority[b.type] ?? 99;
+        if (pa !== pb) return pa - pb;
+        const nameA = (a.name || '').toString();
+        const nameB = (b.name || '').toString();
         return nameA.localeCompare(nameB);
       });
       setAllUsers(users);
@@ -2306,285 +2796,39 @@ function UserManagementSection({
           </DialogContent>
         </Dialog>
 
-        {/* Create User Dialog */}
-        <Dialog open={showCreateUserDialog} onOpenChange={setShowCreateUserDialog}>
-          <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle className="flex items-center">
-                <UserPlus className="w-5 h-5 mr-2 text-blue-500" />
-                {translate('userManagementCreateNewUser') || 'Crear Nuevo Usuario'}
-              </DialogTitle>
-            </DialogHeader>
-            
-            <div className="space-y-6">
-              {/* User Type Selection */}
-              <div className="flex items-center space-x-4 p-4 bg-muted rounded-lg">
-                <div className="flex items-center space-x-2">
-                  <input
-                    type="radio"
-                    id="student"
-                    name="userType"
-                    checked={createUserFormData.role === 'student'}
-                    onChange={() => setCreateUserFormData((prev: any) => ({ 
-                      ...prev, 
-                      role: 'student',
-                      courseId: '',
-                      section: ''
-                    }))}
-                    className="w-4 h-4"
-                  />
-                  <Label htmlFor="student" className="flex items-center cursor-pointer">
-                    <GraduationCap className="w-4 h-4 mr-1" />
-                    {translate('userManagementStudent') || 'Estudiante'}
-                  </Label>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <input
-                    type="radio"
-                    id="teacher"
-                    name="userType"
-                    checked={createUserFormData.role === 'teacher'}
-                    onChange={() => setCreateUserFormData((prev: any) => ({ 
-                      ...prev, 
-                      role: 'teacher',
-                      courseId: '',
-                      section: ''
-                    }))}
-                    className="w-4 h-4"
-                  />
-                  <Label htmlFor="teacher" className="flex items-center cursor-pointer">
-                    <Shield className="w-4 h-4 mr-1" />
-                    {translate('userManagementTeacher') || 'Profesor'}
-                  </Label>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <input
-                    type="radio"
-                    id="admin"
-                    name="userType"
-                    checked={createUserFormData.role === 'admin'}
-                    onChange={() => setCreateUserFormData((prev: any) => ({ 
-                      ...prev, 
-                      role: 'admin',
-                      courseId: '',
-                      section: ''
-                    }))}
-                    className="w-4 h-4"
-                  />
-                  <Label htmlFor="admin" className="flex items-center cursor-pointer">
-                    <Crown className="w-4 h-4 mr-1" />
-                    {translate('userManagementAdministrator') || 'Administrador'}
-                  </Label>
-                </div>
-              </div>
-
-              {/* Auto-generate credentials toggle */}
-              <div className="flex items-center justify-between p-4 bg-muted rounded-lg">
-                <div>
-                  <Label htmlFor="autoGenerate" className="text-sm font-medium">
-                    {translate('userManagementAutoGenerateCredentials') || 'Generar credenciales automáticamente'}
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    {translate('userManagementAutoGenerateCredentialsDesc') || 'Se generarán usuario y contraseña basados en el nombre'}
-                  </p>
-                </div>
-                <Switch
-                  id="autoGenerate"
-                  checked={createUserFormData.autoGenerate}
-                  onCheckedChange={(checked) => setCreateUserFormData((prev: any) => ({ ...prev, autoGenerate: checked }))}
-                />
-              </div>
-
-              {/* Basic Information */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <Label htmlFor="name">{translate('userManagementFullName') || 'Nombre Completo'} *</Label>
-                  <Input
-                    id="name"
-                    value={createUserFormData.name}
-                    onChange={(e) => setCreateUserFormData((prev: any) => ({ ...prev, name: e.target.value }))}
-                    placeholder={translate('userManagementFullNamePlaceholder') || 'Nombre completo del usuario'}
-                  />
-                </div>
-
-                <div>
-                  <Label htmlFor="email">{translate('userManagementEmail') || 'Email'}</Label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                    <Input
-                      id="email"
-                      type="email"
-                      value={createUserFormData.email}
-                      onChange={(e) => setCreateUserFormData((prev: any) => ({ ...prev, email: e.target.value }))}
-                      placeholder={translate('userManagementEmailPlaceholder') || 'correo@ejemplo.com (opcional)'}
-                      className="pl-10"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Credentials */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <Label htmlFor="username">{translate('userManagementUsername') || 'Nombre de Usuario'} *</Label>
-                  <Input
-                    id="username"
-                    value={createUserFormData.username}
-                    onChange={(e) => setCreateUserFormData((prev: any) => ({ ...prev, username: e.target.value }))}
-                    placeholder={translate('userManagementUsernamePlaceholder') || 'Ingresa el nombre de usuario'}
-                    disabled={createUserFormData.autoGenerate}
-                  />
-                </div>
-
-                <div>
-                  <Label htmlFor="password">{translate('userManagementPassword') || 'Contraseña'} *</Label>
-                  <div className="relative">
-                    <Key className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                    <Input
-                      id="password"
-                      type="password"
-                      value={createUserFormData.password}
-                      onChange={(e) => setCreateUserFormData((prev: any) => ({ ...prev, password: e.target.value }))}
-                      placeholder={translate('userManagementPasswordPlaceholder') || 'Contraseña'}
-                      disabled={createUserFormData.autoGenerate}
-                      className="pl-10"
-                    />
-                  </div>
-                  {!createUserFormData.autoGenerate && (
-                    <p className="text-xs text-muted-foreground mt-1">
-                      {translate('userManagementPasswordMinChars') || 'Mínimo 4 caracteres'}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Confirm password */}
-              <div>
-                <Label htmlFor="confirmPassword">{translate('userManagementConfirmPassword') || 'Confirmar Contraseña'} *</Label>
-                <Input
-                  id="confirmPassword"
-                  type="password"
-                  value={createUserFormData.confirmPassword}
-                  onChange={(e) => setCreateUserFormData((prev: any) => ({ ...prev, confirmPassword: e.target.value }))}
-                  placeholder={translate('userManagementConfirmPasswordPlaceholder') || 'Confirmar contraseña'}
-                  disabled={createUserFormData.autoGenerate}
-                />
-              </div>
-
-              {/* Student-specific fields */}
-              {createUserFormData.role === 'student' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-blue-50 dark:bg-blue-950 rounded-lg">
-                  <div>
-                    <Label htmlFor="course">{translate('userManagementCourse') || 'Curso'} *</Label>
-                    <Select 
-                      value={createUserFormData.courseId} 
-                      onValueChange={(value) => setCreateUserFormData((prev: any) => ({ ...prev, courseId: value, section: '' }))}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder={translate('userManagementSelectCourse') || 'Selecciona un curso'} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {availableCourses.map((course: any, index: number) => (
-                          <SelectItem key={course.id || `course-${index}`} value={course.id}>
-                            {course.name || course}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div>
-                    <Label htmlFor="section">{translate('userManagementSection') || 'Sección'} *</Label>
-                    <Select 
-                      value={createUserFormData.section} 
-                      onValueChange={(value) => setCreateUserFormData((prev: any) => ({ ...prev, section: value }))}
-                      disabled={!createUserFormData.courseId}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder={translate('userManagementSelectSection') || 'Selecciona una sección'} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {availableSections
-                          .filter((section: any) => section.courseId === createUserFormData.courseId)
-                          .map((section: any, index: number) => (
-                            <SelectItem key={section.id || `section-${index}`} value={section.id}>
-                              {section.name || section} ({section.studentCount || 0}/{section.maxStudents || translate('userManagementNoLimit') || 'Sin límite'})
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              )}
-
-              {/* Teacher-specific fields */}
-              {createUserFormData.role === 'teacher' && (
-                <div className="space-y-4 p-4 bg-green-50 dark:bg-green-950 rounded-lg">
-                  <div>
-                    <Label>{translate('userManagementSubjectsTeacherWillTeach') || 'Asignaturas que impartirá *'}</Label>
-                    <p className="text-xs text-muted-foreground mb-3">
-                      {translate('userManagementSelectSubjectsTeacher') || 'Selecciona las asignaturas que el profesor podrá impartir (puede enseñar en cualquier curso/sección)'}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {getAllAvailableSubjects().map((subject: SubjectColor) => {
-                        const isSelected = createUserFormData.selectedSubjects?.includes(subject.name);
-                        return (
-                          <Badge
-                            key={subject.name}
-                            className={`text-xs font-bold border-0 cursor-pointer px-2 py-1 transition-all duration-200 ${
-                              isSelected
-                                ? 'ring-2 ring-blue-500 ring-offset-2'
-                                : 'hover:ring-2 hover:ring-gray-300 hover:ring-offset-1'
-                            }`}
-                            style={{
-                              backgroundColor: subject.bgColor,
-                              color: subject.textColor,
-                              opacity: isSelected ? 1 : 0.7
-                            }}
-                            title={subject.name}
-                            onClick={() => {
-                              setCreateUserFormData((prev: any) => ({
-                                ...prev,
-                                selectedSubjects: prev.selectedSubjects?.includes(subject.name)
-                                  ? prev.selectedSubjects.filter((s: string) => s !== subject.name)
-                                  : [...(prev.selectedSubjects || []), subject.name]
-                              }));
-                            }}
-                          >
-                            {subject.abbreviation}
-                          </Badge>
-                        );
-                      })}
-                    </div>
-                    {(!createUserFormData.selectedSubjects || createUserFormData.selectedSubjects.length === 0) && (
-                      <p className="text-red-500 text-xs mt-2">{translate('userManagementSelectAtLeastOneSubject') || 'Selecciona al menos una asignatura'}</p>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Action buttons */}
-              <div className="flex gap-2 pt-4">
-                <Button
-                  onClick={() => {
-                    resetCreateUserForm();
-                    setShowCreateUserDialog(false);
-                  }}
-                  variant="outline"
-                  className="flex-1"
-                >
-                  {translate('userManagementCancel') || 'Cancelar'}
-                </Button>
-                <Button
-                  onClick={handleCreateUser}
-                  className="flex-1 bg-blue-500 hover:bg-blue-600"
-                >
-                  {translate('userManagementCreateUser') || 'Crear Usuario'}
-                </Button>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
+        {/* Create User Dialog (Shared) */}
+        <UserFormDialog
+          open={showCreateUserDialog}
+          onOpenChange={(v) => {
+            if (!v) resetCreateUserForm();
+            setShowCreateUserDialog(v);
+          }}
+          form={{
+            name: createUserFormData.name,
+            rut: createUserFormData.rut,
+            email: createUserFormData.email,
+            username: createUserFormData.username,
+            password: createUserFormData.password,
+            confirmPassword: createUserFormData.confirmPassword,
+            role: createUserFormData.role,
+            autoGenerate: createUserFormData.autoGenerate,
+            courseId: createUserFormData.courseId,
+            section: createUserFormData.section,
+            selectedSubjects: createUserFormData.selectedSubjects,
+          }}
+          setForm={(updater) => {
+            setCreateUserFormData((prev: typeof createUserFormData) => updater(prev as any) as any);
+          }}
+          validationErrors={{}}
+          onSubmit={handleCreateUser}
+          isEditing={false}
+          availableCourses={availableCourses}
+          availableSections={availableSections}
+          availableSubjects={availableSubjects}
+          showAutoGenerate={true}
+          autoGenerateChecked={!!createUserFormData.autoGenerate}
+          onToggleAutoGenerate={(checked) => setCreateUserFormData((prev: typeof createUserFormData) => ({ ...prev, autoGenerate: checked }))}
+        />
       </CardContent>
     </Card>
   );

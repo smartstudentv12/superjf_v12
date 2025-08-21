@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { toPercentFromConfigured } from '@/lib/grading';
 import { useAuth } from '@/contexts/auth-context';
 import { useLanguage } from '@/contexts/language-context';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -79,6 +80,42 @@ export default function GradesPage() {
   const COLOR = 'indigo' as const;
   // Tick para forzar recomputar memos basados en localStorage
   const [refreshTick, setRefreshTick] = useState(0);
+
+  // Helper: convierte a ISO de forma segura evitando RangeError cuando la fecha es inválida
+  const toIso = (val: any): string => {
+    try {
+      if (val == null) return new Date().toISOString();
+      // Si viene numérico o string numérico, probar como número primero
+      if (typeof val === 'number' && isFinite(val)) {
+        const d = new Date(val);
+        return isFinite(d.getTime()) ? d.toISOString() : new Date().toISOString();
+      }
+      if (typeof val === 'string') {
+        // 1) Probar parse directo de string (ISO u otros formatos aceptados)
+        let d = new Date(val);
+        if (isFinite(d.getTime())) return d.toISOString();
+        // 2) Si es string numérico, parsear como número (timestamp)
+        const num = Number(val);
+        if (isFinite(num)) {
+          d = new Date(num);
+          if (isFinite(d.getTime())) return d.toISOString();
+        }
+        // 3) Intentar Date.parse
+        const ts = Date.parse(val);
+        if (isFinite(ts)) {
+          d = new Date(ts);
+          if (isFinite(d.getTime())) return d.toISOString();
+        }
+        // Fallback
+        return new Date().toISOString();
+      }
+      // Otros tipos: intentar new Date(val)
+      const d = new Date(val);
+      return isFinite(d.getTime()) ? d.toISOString() : new Date().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  };
 
   // Helper de traducción con fallback: si translate devuelve la clave o un valor vacío, usa el fallback
   const tr = (key: string, fallback: string) => {
@@ -253,7 +290,7 @@ export default function GradesPage() {
           if (!task) return;
           const student = userById.get(String(c.studentId)) || users.find((u: any) => String(u.username) === String(c.studentUsername));
           if (!student) return;
-          const score = Math.max(0, Math.min(100, Number(c.grade)));
+          const score = Math.max(0, Math.min(100, Number(toPercentFromConfigured(Number(c.grade)))));
           const subjId = subjectByNameOrId(task);
           const courseId = task.courseId || task.course || null;
           const secId = task.sectionId || sectionForStudent(String(student.id));
@@ -333,15 +370,7 @@ export default function GradesPage() {
                   // - >1 y <=10 => escala 0-10 => *10
                   // - 10..100 => ya es porcentaje
                   // - >100 => probablemente 0..1000 => dividir por 10 (límite 100)
-                  if (raw <= 1) {
-                    score = raw * 100;
-                  } else if (raw <= 10) {
-                    score = raw * 10;
-                  } else if (raw <= 100) {
-                    score = raw;
-                  } else {
-                    score = Math.min(raw / 10, 100);
-                  }
+                  score = toPercentFromConfigured(raw) ?? undefined as any;
                 }
                 break;
               }
@@ -814,8 +843,8 @@ export default function GradesPage() {
         assignedTo: 'course',
         assignedStudentIds: undefined,
         sectionId: t.sectionId ?? null,
-        dueDate: new Date(Number(t.createdAt || Date.now())).toISOString(),
-        createdAt: new Date(Number(t.createdAt || Date.now())).toISOString(),
+        dueDate: toIso(t.createdAt ?? Date.now()),
+        createdAt: toIso(t.createdAt ?? Date.now()),
         status: 'pending',
         priority: 'medium',
         taskType: 'prueba',
@@ -927,9 +956,7 @@ export default function GradesPage() {
           
           if (needsGrading) {
             // Fecha de referencia para N1..N10: priorizar createdAt
-            const refIso = new Date(
-              Date.parse(String(task.createdAt || task.startAt || task.openAt || task.dueDate || Date.now()))
-            ).toISOString();
+            const refIso = toIso(task.createdAt || task.startAt || task.openAt || task.dueDate || Date.now());
             pending.push({
               taskId: task.id,
               title: task.title,
@@ -1731,7 +1758,7 @@ export default function GradesPage() {
           subjectId: t.subjectId ?? null,
           courseId: t.courseId ?? null,
           sectionId: t.sectionId ?? null,
-          createdAt: new Date(Number(t.createdAt || Date.now())).toISOString(),
+          createdAt: toIso(t.createdAt ?? Date.now()),
           status: 'pending',
         }))
       ];
@@ -1936,7 +1963,7 @@ export default function GradesPage() {
       taskId: String(t.id),
       title: String(t.title || t.name || ''),
       taskType: String(t.taskType || 'tarea') as any,
-      createdAt: String(t.createdAt || t.startAt || t.openAt || t.dueDate || new Date().toISOString()),
+  createdAt: toIso(t.createdAt || t.startAt || t.openAt || t.dueDate || Date.now()),
       subject: String(subjectName || t.subject || 'General'),
       course: String(t.course || ''),
       courseId: t.courseId ?? null,

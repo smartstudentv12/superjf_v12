@@ -1,6 +1,7 @@
   "use client";
 
   import { useState, useEffect } from 'react';
+  import { getGradingConfig } from '@/lib/grading';
   import { useAuth, User as UserType } from '@/contexts/auth-context';
   import { useLanguage } from '@/contexts/language-context';
   import { useRouter } from 'next/navigation';
@@ -3512,9 +3513,10 @@
   const saveGrade = () => {
       if (!submissionToGrade) return;
       
-      const grade = parseInt(gradeForm.grade);
-      if (isNaN(grade) || grade < 0 || grade > 100) {
-        alert('Por favor ingresa una calificación válida entre 0 y 100');
+      const grade = parseFloat(gradeForm.grade);
+      const g = getGradingConfig();
+      if (isNaN(grade) || grade < g.min || grade > g.max) {
+        alert(`Por favor ingresa una calificación válida entre ${g.min} y ${g.max}`);
         return;
       }
       
@@ -5756,19 +5758,19 @@
                         <Input
                           id="gradeInput"
                           type="number"
-                          min="0"
-                          max="100"
+                          min={getGradingConfig().min}
+                          max={getGradingConfig().max}
                           value={gradeForm.grade}
                           onChange={(e) => setGradeForm(prev => ({ ...prev, grade: e.target.value }))}
                           placeholder="Ej: 85"
                           className="w-24"
                         />
-                        <span className="text-sm text-muted-foreground">/ 100</span>
-                        {gradeForm.grade && (
-                          <Badge variant="outline" className={parseInt(gradeForm.grade) >= 70 ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}>
-                            {parseInt(gradeForm.grade) >= 70 ? translate('approved') : translate('failed')}
+                        <span className="text-sm text-muted-foreground">/ {getGradingConfig().max}</span>
+                        {gradeForm.grade && (() => { const g = getGradingConfig(); const val = parseFloat(gradeForm.grade); const thr = g.min + ((g.max - g.min) * ((g.passPercent ?? 60)/100)); const ok = val >= thr; return (
+                          <Badge variant="outline" className={ok ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}>
+                            {ok ? translate('approved') : translate('failed')}
                           </Badge>
-                        )}
+                        ); })()}
                       </div>
                     </div>
 
@@ -6035,24 +6037,24 @@
                           <Input
                             id="gradeInputNew"
                             type="number"
-                            min="0"
-                            max="100"
+                            min={getGradingConfig().min}
+                            max={getGradingConfig().max}
                             value={currentReview.grade || ''}
                             onChange={(e) => setCurrentReview(prev => ({ 
                               ...prev, 
-                              grade: parseInt(e.target.value) || 0 
+                              grade: parseFloat(e.target.value) || 0 
                             }))}
                             placeholder="0"
                             className="w-32 text-lg text-center font-bold"
                           />
-                          <span className="text-lg text-muted-foreground font-medium">/ 100</span>
+                          <span className="text-lg text-muted-foreground font-medium">/ {getGradingConfig().max}</span>
                           {currentReview.grade > 0 && (
                             <Badge variant="outline" className={
-                              currentReview.grade >= 70 
+                              (currentReview.grade >= (getGradingConfig().min + ((getGradingConfig().max - getGradingConfig().min) * ((getGradingConfig().passPercent ?? 60)/100)))) 
                                 ? 'bg-green-100 text-green-800 border-green-300 text-sm font-bold' 
                                 : 'bg-red-100 text-red-800 border-red-300 text-sm font-bold'
                             }>
-                              {currentReview.grade >= 70 ? `✅ ${translate('approved')}` : `❌ ${translate('failed')}`}
+                              {(currentReview.grade >= (getGradingConfig().min + ((getGradingConfig().max - getGradingConfig().min) * ((getGradingConfig().passPercent ?? 60)/100)))) ? `✅ ${translate('approved')}` : `❌ ${translate('failed')}`}
                             </Badge>
                           )}
                         </div>
@@ -6060,20 +6062,24 @@
                         {/* Escala de calificación visual */}
                         <div className="mt-2">
                           <div className="flex justify-between text-xs text-gray-500 mb-1">
-                            <span>0</span>
-                            <span>25</span>
-                            <span>50</span>
-                            <span>70</span>
-                            <span>100</span>
+                            {(() => { const g = getGradingConfig(); const ticks = [g.min, g.min + (g.max-g.min)*0.25, g.min + (g.max-g.min)*0.5, g.min + (g.max-g.min)*0.7, g.max]; return (
+                              <>
+                                <span>{Math.round(ticks[0])}</span>
+                                <span>{Math.round(ticks[1])}</span>
+                                <span>{Math.round(ticks[2])}</span>
+                                <span>{Math.round(ticks[3])}</span>
+                                <span>{Math.round(ticks[4])}</span>
+                              </>
+                            ); })()}
                           </div>
                           <div className="w-full bg-gray-200 rounded-full h-2">
                             <div 
                               className={`h-2 rounded-full transition-all duration-300 ${
-                                currentReview.grade >= 70 ? 'bg-green-500' : 
-                                currentReview.grade >= 50 ? 'bg-yellow-500' : 
+                                (currentReview.grade >= (getGradingConfig().min + ((getGradingConfig().max - getGradingConfig().min) * 0.7))) ? 'bg-green-500' : 
+                                (currentReview.grade >= (getGradingConfig().min + ((getGradingConfig().max - getGradingConfig().min) * 0.5))) ? 'bg-yellow-500' : 
                                 'bg-red-500'
                               }`}
-                              style={{ width: `${Math.min(currentReview.grade || 0, 100)}%` }}
+                              style={{ width: `${Math.min(100, Math.max(0, ((currentReview.grade - getGradingConfig().min) / (getGradingConfig().max - getGradingConfig().min)) * 100))}%` }}
                             ></div>
                           </div>
                           <div className="flex justify-between text-xs text-gray-600 mt-1">

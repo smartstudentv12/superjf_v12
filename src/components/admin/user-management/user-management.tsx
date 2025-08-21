@@ -28,6 +28,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { UserFormDialog } from './UserFormDialog';
 import { Switch } from '@/components/ui/switch';
 import { 
   EducationCodeGenerator, 
@@ -36,6 +37,7 @@ import {
   UsernameGenerator,
   EducationAutomation
 } from '@/lib/education-utils';
+import { validateRut } from '@/lib/rut';
 import { Student, Teacher, UserFormData } from '@/types/education';
 import { getAllAvailableSubjects, getSubjectsForLevel, SubjectColor } from '@/lib/subjects-colors';
 
@@ -61,6 +63,7 @@ export default function UserManagement() {
     username: '',
     name: '',
     email: '',
+  rut: '',
     password: '',
     confirmPassword: '',
     role: 'student',
@@ -236,6 +239,14 @@ export default function UserManagement() {
       }
     }
 
+    // RUT validation (required for all users)
+    const cleanRut = userForm.rut.trim();
+    if (!cleanRut) {
+      errors.rut = translate('userManagementRutRequired') || 'El RUT es requerido';
+    } else if (!validateRut(cleanRut)) {
+      errors.rut = translate('userManagementRutInvalid') || 'RUT inválido';
+    }
+
     // Password validation (only for new users)
     if (!editingUser) {
       if (!userForm.password) {
@@ -308,6 +319,7 @@ export default function UserManagement() {
       username: userForm.username.trim(),
       name: userForm.name.trim(),
       email: userForm.email.trim(),
+  rut: userForm.rut.trim(),
       role: userForm.role,
       isActive: true,
       createdAt: new Date(),
@@ -417,6 +429,7 @@ export default function UserManagement() {
       username: userForm.username.trim(),
       name: userForm.name.trim(),
       email: userForm.email.trim(),
+  rut: userForm.rut.trim(),
       updatedAt: new Date()
     };
 
@@ -599,6 +612,7 @@ export default function UserManagement() {
     setUserForm({
       username: '',
       name: '',
+  rut: '',
       email: '',
       password: '',
       confirmPassword: '',
@@ -617,6 +631,7 @@ export default function UserManagement() {
     setUserForm({
       username: user.username,
       name: user.name || user.displayName,
+  rut: (user as any).rut || '',
       email: user.email,
       password: '', // Always empty when editing
       confirmPassword: '', // Always empty when editing
@@ -729,337 +744,50 @@ export default function UserManagement() {
         </div>
         
         <div className="flex flex-wrap gap-2">
-          <Dialog open={showUserDialog} onOpenChange={setShowUserDialog}>
-            <DialogTrigger asChild>
-              <Button 
-                onClick={() => {
-                  resetForm();
-                  setUserForm(prev => ({ ...prev, role: 'student' })); // Default to student
-                }}
-                className="bg-blue-500 hover:bg-blue-600"
-              >
-                <UserPlus className="w-4 h-4 mr-2" />
-                {translate('userManagementNewUser') || 'Nuevo Usuario'}
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
-              <DialogHeader>
-                <DialogTitle>
-                  {editingUser ? 
-                    (translate('userManagementEditUser') || 'Editar Usuario') : 
-                    (translate('userManagementCreateNewUser') || 'Crear Nuevo Usuario')
-                  }
-                </DialogTitle>
-              </DialogHeader>
-              
-              <div className="space-y-6">
-                {/* User Type Selection */}
-                {!editingUser && (
-                  <div className="flex items-center space-x-4 p-4 bg-muted rounded-lg">
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="radio"
-                        id="student"
-                        name="userType"
-                        checked={userForm.role === 'student'}
-                        onChange={() => setUserForm(prev => ({ 
-                          ...prev, 
-                          role: 'student',
-                          courseId: '',
-                          sectionId: ''
-                        }))}
-                        className="w-4 h-4"
-                      />
-                      <Label htmlFor="student" className="flex items-center cursor-pointer">
-                        <GraduationCap className="w-4 h-4 mr-1" />
-                        {translate('userManagementStudent') || 'Estudiante'}
-                      </Label>
-                    </div>
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="radio"
-                        id="teacher"
-                        name="userType"
-                        checked={userForm.role === 'teacher'}
-                        onChange={() => setUserForm(prev => ({ 
-                          ...prev, 
-                          role: 'teacher',
-                          courseId: '',
-                          sectionId: ''
-                        }))}
-                        className="w-4 h-4"
-                      />
-                      <Label htmlFor="teacher" className="flex items-center cursor-pointer">
-                        <Shield className="w-4 h-4 mr-1" />
-                        {translate('userManagementTeacher') || 'Profesor'}
-                      </Label>
-                    </div>
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="radio"
-                        id="admin"
-                        name="userType"
-                        checked={userForm.role === 'admin'}
-                        onChange={() => setUserForm(prev => ({ 
-                          ...prev, 
-                          role: 'admin',
-                          courseId: '',
-                          sectionId: ''
-                        }))}
-                        className="w-4 h-4"
-                      />
-                      <Label htmlFor="admin" className="flex items-center cursor-pointer">
-                        <Crown className="w-4 h-4 mr-1" />
-                        {translate('userManagementAdministrator') || 'Administrador'}
-                      </Label>
-                    </div>
-                  </div>
-                )}
-
-                {/* Auto-generate credentials toggle */}
-                {!editingUser && (
-                  <div className="flex items-center justify-between p-4 bg-muted rounded-lg">
-                    <div>
-                      <Label htmlFor="autoGenerate" className="text-sm font-medium">
-                        {translate('userManagementAutoGenerateCredentials') || 'Generar credenciales automáticamente'}
-                      </Label>
-                      <p className="text-xs text-muted-foreground">
-                        {translate('userManagementAutoGenerateCredentialsDesc') || 'Se generarán usuario y contraseña basados en el nombre'}
-                      </p>
-                    </div>
-                    <Switch
-                      id="autoGenerate"
-                      checked={autoGenerateCredentials}
-                      onCheckedChange={setAutoGenerateCredentials}
-                    />
-                  </div>
-                )}
-
-                {/* Basic Information */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <Label htmlFor="name">{translate('userManagementFullName') || 'Nombre Completo'} *</Label>
-                    <Input
-                      id="name"
-                      value={userForm.name}
-                      onChange={(e) => setUserForm(prev => ({ ...prev, name: e.target.value }))}
-                      placeholder={translate('userManagementFullNamePlaceholder') || 'Nombre completo del usuario'}
-                      className={validationErrors.name ? 'border-red-500' : ''}
-                    />
-                    {validationErrors.name && (
-                      <p className="text-red-500 text-xs mt-1">{validationErrors.name}</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <Label htmlFor="email">{translate('userManagementEmail') || 'Email'}</Label>
-                    <div className="relative">
-                      <Mail className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                      <Input
-                        id="email"
-                        type="email"
-                        value={userForm.email}
-                        onChange={(e) => setUserForm(prev => ({ ...prev, email: e.target.value }))}
-                        placeholder={translate('userManagementEmailPlaceholder') || 'correo@ejemplo.com (opcional)'}
-                        className={`pl-10 ${validationErrors.email ? 'border-red-500' : ''}`}
-                      />
-                    </div>
-                    {validationErrors.email && (
-                      <p className="text-red-500 text-xs mt-1">{validationErrors.email}</p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Credentials */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <Label htmlFor="username">{translate('userManagementUsername') || 'Nombre de Usuario'} *</Label>
-                    <Input
-                      id="username"
-                      value={userForm.username}
-                      onChange={(e) => setUserForm(prev => ({ ...prev, username: e.target.value }))}
-                      placeholder={translate('userManagementUsernamePlaceholder') || 'Ingresa el nombre de usuario'}
-                      disabled={autoGenerateCredentials && !editingUser}
-                      className={validationErrors.username ? 'border-red-500' : ''}
-                    />
-                    {validationErrors.username && (
-                      <p className="text-red-500 text-xs mt-1">{validationErrors.username}</p>
-                    )}
-                  </div>
-
-                  {/* Only show password fields when creating new user */}
-                  {!editingUser && (
-                    <div>
-                      <Label htmlFor="password">{translate('userManagementPassword') || 'Contraseña'} *</Label>
-                      <div className="relative">
-                        <Key className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                        <Input
-                          id="password"
-                          type={showPassword ? 'text' : 'password'}
-                          value={userForm.password}
-                          onChange={(e) => setUserForm(prev => ({ ...prev, password: e.target.value }))}
-                          placeholder={translate('userManagementPasswordPlaceholder') || 'Contraseña'}
-                          disabled={autoGenerateCredentials}
-                          className={`pl-10 pr-10 ${validationErrors.password ? 'border-red-500' : ''}`}
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="absolute right-1 top-1 h-8 w-8 p-0"
-                          onClick={() => setShowPassword(!showPassword)}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </Button>
-                      </div>
-                      {validationErrors.password && (
-                        <p className="text-red-500 text-xs mt-1">{validationErrors.password}</p>
-                      )}
-                      {!autoGenerateCredentials && (
-                        <p className="text-xs text-muted-foreground mt-1">
-                          {translate('userManagementPasswordMinChars') || 'Mínimo 4 caracteres'}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Only show confirm password when creating new user */}
-                {!editingUser && (
-                  <div>
-                    <Label htmlFor="confirmPassword">{translate('userManagementConfirmPassword') || 'Confirmar Contraseña'} *</Label>
-                    <Input
-                      id="confirmPassword"
-                      type="password"
-                      value={userForm.confirmPassword}
-                      onChange={(e) => setUserForm(prev => ({ ...prev, confirmPassword: e.target.value }))}
-                      placeholder={translate('userManagementConfirmPasswordPlaceholder') || 'Confirmar contraseña'}
-                      disabled={autoGenerateCredentials}
-                      className={validationErrors.confirmPassword ? 'border-red-500' : ''}
-                    />
-                    {validationErrors.confirmPassword && (
-                      <p className="text-red-500 text-xs mt-1">{validationErrors.confirmPassword}</p>
-                    )}
-                  </div>
-                )}
-
-                {/* Student-specific fields */}
-                {userForm.role === 'student' && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-blue-50 dark:bg-blue-950 rounded-lg">
-                    <div>
-                      <Label htmlFor="courseId">{translate('userManagementCourse') || 'Curso'} *</Label>
-                      <Select
-                        value={userForm.courseId}
-                        onValueChange={(value) => setUserForm(prev => ({ 
-                          ...prev, 
-                          courseId: value, 
-                          sectionId: '' // Reset section when course changes
-                        }))}
-                      >
-                        <SelectTrigger className={validationErrors.courseId ? 'border-red-500' : ''}>
-                          <SelectValue placeholder={translate('userManagementSelectCourse') || 'Selecciona un curso'} />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {courses.map(course => (
-                            <SelectItem key={course.id} value={course.id}>
-                              {course.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {validationErrors.courseId && (
-                        <p className="text-red-500 text-xs mt-1">{validationErrors.courseId}</p>
-                      )}
-                    </div>
-
-                    <div>
-                      <Label htmlFor="sectionId">{translate('userManagementSection') || 'Sección'} *</Label>
-                      <Select
-                        value={userForm.sectionId}
-                        onValueChange={(value) => setUserForm(prev => ({ ...prev, sectionId: value }))}
-                        disabled={!userForm.courseId}
-                      >
-                        <SelectTrigger className={validationErrors.sectionId ? 'border-red-500' : ''}>
-                          <SelectValue placeholder={translate('userManagementSelectSection') || 'Selecciona una sección'} />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {getAvailableSections().map(section => (
-                            <SelectItem key={section.id} value={section.id}>
-                              {section.name} ({section.studentCount}/{section.maxStudents || translate('userManagementNoLimit') || 'Sin límite'})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {validationErrors.sectionId && (
-                        <p className="text-red-500 text-xs mt-1">{validationErrors.sectionId}</p>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Teacher-specific fields */}
-                {userForm.role === 'teacher' && (
-                  <div className="space-y-4 p-4 bg-green-50 dark:bg-green-950 rounded-lg">
-                    <div>
-                      <Label>{translate('userManagementSubjectsTeacherWillTeach') || 'Asignaturas que impartirá *'}</Label>
-                      <p className="text-xs text-muted-foreground mb-3">
-                        {translate('userManagementSelectSubjectsTeacher') || 'Selecciona las asignaturas que el profesor podrá impartir (puede enseñar en cualquier curso/sección)'}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {getAllAvailableSubjects().map((subject: SubjectColor) => (
-                          <Badge
-                            key={subject.name}
-                            className={`text-xs font-bold border-0 cursor-pointer px-2 py-1 transition-all duration-200 ${
-                              selectedSubjects.includes(subject.name)
-                                ? 'ring-2 ring-blue-500 ring-offset-2'
-                                : 'hover:ring-2 hover:ring-gray-300 hover:ring-offset-1'
-                            }`}
-                            style={{
-                              backgroundColor: subject.bgColor,
-                              color: subject.textColor,
-                              opacity: selectedSubjects.includes(subject.name) ? 1 : 0.7
-                            }}
-                            title={subject.name}
-                            onClick={() => handleSubjectToggle(subject.name)}
-                          >
-                            {subject.abbreviation}
-                          </Badge>
-                        ))}
-                      </div>
-                      {selectedSubjects.length === 0 && (
-                        <p className="text-red-500 text-xs mt-2">{translate('userManagementSelectAtLeastOneSubject') || 'Selecciona al menos una asignatura'}</p>
-                      )}
-                      {validationErrors.subjects && (
-                        <p className="text-red-500 text-xs mt-2">{validationErrors.subjects}</p>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Action buttons */}
-                <div className="flex gap-2 pt-4">
-                  <Button
-                    onClick={handleSaveUser}
-                    disabled={isLoading}
-                    className="flex-1"
-                  >
-                    <Save className="w-4 h-4 mr-2" />
-                    {editingUser ? 
-                      (translate('userManagementUpdateUser') || 'Actualizar Usuario') : 
-                      (translate('userManagementCreateUser') || 'Crear Usuario')
-                    }
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => setShowUserDialog(false)}
-                    disabled={isLoading}
-                  >
-                    <X className="w-4 h-4" />
-                  </Button>
-                </div>
-              </div>
-            </DialogContent>
-          </Dialog>
+          <Button 
+            onClick={() => { resetForm(); setUserForm(prev => ({ ...prev, role: 'student' })); setShowUserDialog(true); }}
+            className="bg-blue-500 hover:bg-blue-600"
+          >
+            <UserPlus className="w-4 h-4 mr-2" />
+            {translate('userManagementNewUser') || 'Nuevo Usuario'}
+          </Button>
+          <UserFormDialog
+            open={showUserDialog}
+            onOpenChange={setShowUserDialog}
+            form={{
+              name: userForm.name,
+              rut: userForm.rut,
+              email: userForm.email,
+              username: userForm.username,
+              password: userForm.password,
+              confirmPassword: userForm.confirmPassword,
+              role: userForm.role,
+              autoGenerate: autoGenerateCredentials,
+              courseId: userForm.courseId,
+              sectionId: userForm.sectionId,
+              selectedSubjects: selectedSubjects,
+            }}
+            setForm={(updater) => {
+              setUserForm(prev => {
+                const withSel: any = { ...prev, selectedSubjects };
+                const next: any = updater(withSel);
+                if (JSON.stringify(next.selectedSubjects || []) !== JSON.stringify(selectedSubjects)) {
+                  setSelectedSubjects(next.selectedSubjects || []);
+                }
+                const { selectedSubjects: _omit, section, ...rest } = next;
+                return { ...prev, ...rest };
+              });
+            }}
+            validationErrors={validationErrors}
+            onSubmit={handleSaveUser}
+            isEditing={!!editingUser}
+            availableCourses={courses}
+            availableSections={sections}
+            availableSubjects={getAllAvailableSubjects()}
+            showAutoGenerate={!editingUser}
+            autoGenerateChecked={autoGenerateCredentials}
+            onToggleAutoGenerate={(checked) => setAutoGenerateCredentials(checked)}
+          />
         </div>
       </div>
 

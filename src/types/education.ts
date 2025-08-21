@@ -53,6 +53,7 @@ export interface Student {
   username: string;
   name: string;
   email: string;
+  rut?: string;
   courseId?: string;
   sectionId?: string;
   role: 'student';
@@ -67,6 +68,7 @@ export interface Teacher {
   username: string;
   name: string;
   email: string;
+  rut?: string;
   role: 'teacher';
   isActive: boolean;
   assignedSections: TeacherAssignment[];
@@ -89,6 +91,7 @@ export interface UserFormData {
   username: string;
   name: string;
   email: string;
+  rut: string;
   password: string;
   confirmPassword: string;
   role: 'student' | 'teacher' | 'admin';
@@ -109,4 +112,14 @@ export interface SystemConfig {
   maxStudentsPerSection: number;
   autoGenerateUsernames: boolean;
   defaultPasswordLength: number;
+  // Configuración global de calificaciones
+  grading?: {
+    mode: 'percent' | 'numeric';
+    min: number;
+    max: number;
+    // Umbral de aprobación expresado en porcentaje (0-100)
+    passPercent?: number;
+    // Etiqueta opcional (ej. "1–7" o "%")
+    label?: string;
+  };
 }
