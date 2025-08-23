@@ -183,21 +183,10 @@ export function getSubjectsForLevel(level: 'basica' | 'media'): SubjectColor[] {
 
 // Función para obtener todas las asignaturas disponibles (básica + media sin duplicados)
 export function getAllAvailableSubjects(): SubjectColor[] {
-  const allSubjects = [
-    // Básica
-    'Ciencias Naturales',
-    'Historia, Geografía y Ciencias Sociales',
-    'Lenguaje y Comunicación', 
-    'Matemáticas',
-    // Media (adicionales)
-    'Biología',
-    'Física', 
-    'Química',
-    'Filosofía',
-    'Educación Ciudadana'
-  ];
-  
-  // Usar Set para eliminar duplicados y mantener orden
-  const uniqueSubjects = [...new Set(allSubjects)];
-  return uniqueSubjects.map(subject => getSubjectColor(subject));
+  // Unir: asignaturas desde libros + claves explícitas mapeadas (asegura incluir CPC, etc.)
+  const fromBooks = getAllSubjects();
+  const fromMappings = Object.keys(SUBJECT_MAPPINGS);
+
+  const unique = new Set<string>([...fromBooks, ...fromMappings]);
+  return [...unique].map(subject => getSubjectColor(subject));
 }

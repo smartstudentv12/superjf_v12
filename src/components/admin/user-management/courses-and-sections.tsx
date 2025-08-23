@@ -51,7 +51,7 @@ export default function CoursesAndSections() {
   const [sectionForm, setSectionForm] = useState({
     name: '',
     courseId: '',
-    maxStudents: 30
+  maxStudents: 45
   });
 
   // Load data on component mount
@@ -254,7 +254,7 @@ export default function CoursesAndSections() {
         name: 'A',
         courseId: newCourse.id,
         studentCount: 0,
-        maxStudents: 30,
+  maxStudents: 45,
         subjects: [],
         createdAt: new Date(),
         updatedAt: new Date()
@@ -266,7 +266,7 @@ export default function CoursesAndSections() {
         name: 'B',
         courseId: newCourse.id,
         studentCount: 0,
-        maxStudents: 30,
+  maxStudents: 45,
         subjects: [],
         createdAt: new Date(),
         updatedAt: new Date()
@@ -467,7 +467,7 @@ export default function CoursesAndSections() {
       setSections(updatedSections);
       LocalStorageManager.setSections(updatedSections);
 
-      setSectionForm({ name: '', courseId: '', maxStudents: 30 });
+  setSectionForm({ name: '', courseId: '', maxStudents: 45 });
       setShowSectionDialog(false);
 
       toast({

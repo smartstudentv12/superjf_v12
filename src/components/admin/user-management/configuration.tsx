@@ -27,7 +27,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
-import { LocalStorageManager, UsernameGenerator, EducationCodeGenerator } from '@/lib/education-utils';
+import { LocalStorageManager, UsernameGenerator, EducationCodeGenerator, EducationAutomation } from '@/lib/education-utils';
 import { getGradingConfig } from '@/lib/grading';
 import { getAllAvailableSubjects, SubjectColor } from '@/lib/subjects-colors';
 import { SystemConfig } from '@/types/education';
@@ -44,7 +44,7 @@ export default function Configuration() {
   };
   const [config, setConfig] = useState<SystemConfig>({
     allowMultipleTeachersPerSubject: false,
-    maxStudentsPerSection: 30,
+  maxStudentsPerSection: 45,
     autoGenerateUsernames: true,
   defaultPasswordLength: 8,
   grading: undefined
@@ -1042,7 +1042,7 @@ export default function Configuration() {
         .replace(/[\u00ba\u00b0]/g, '')
         .replace(/(\d+)\s*(ro|do|to)/g, '$1')
         .replace(/\s+/g, ' ').trim();
-      const getByAliases = (obj: any, aliases: string[]) => {
+  const getByAliases = (obj: any, aliases: string[]) => {
         const key = Object.keys(obj).find(k => aliases.includes(k.trim().toLowerCase()));
         return key ? String(obj[key]).trim() : '';
       };
@@ -1425,9 +1425,10 @@ export default function Configuration() {
         rowIndex++;
         const teacherUsername = getByAliases(row, ['teacherusername','profesor','usuario']);
         const teacherEmail = getByAliases(row, ['teacheremail','email','correo']);
-        const courseName = getByAliases(row, ['course','curso']);
-        const sectionName = getByAliases(row, ['section','sección','seccion']);
-        const subjectsStr = getByAliases(row, ['subjects','asignaturas']);
+  // Aceptar alias frecuentes en distintos formatos de planillas
+  const courseName = getByAliases(row, ['course','curso','grado','nivel']);
+  const sectionName = getByAliases(row, ['section','sección','seccion','letra','section/letter','seccion/letra']);
+  const subjectsStr = getByAliases(row, ['subjects','asignaturas','subject','asignatura','materia','ramo']);
 
         if (!teacherUsername && !teacherEmail) {
           errors.push(`Fila ${rowIndex}: Falta teacherUsername o teacherEmail`);
@@ -1570,6 +1571,7 @@ export default function Configuration() {
   const sections: any[] = LocalStorageManager.getSections();
   const students: any[] = LocalStorageManager.getStudents();
   const teachers: any[] = LocalStorageManager.getTeachers();
+  const teacherAssignments: any[] = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
       const admins: any[] = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
       const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
 
@@ -1577,6 +1579,13 @@ export default function Configuration() {
       let createdTeachers = 0;
       let createdAdmins = 0;
       let errors: string[] = [];
+      let createdTeacherAssignments = 0;
+
+      // Asignaciones pendientes cuando el curso/sección aún no existe en el momento de leer la fila
+      const pendingTeacherAssignments: Array<{
+        rut?: string; username?: string; email?: string;
+        courseName: string; sectionName?: string; subjects: string[]
+      }> = [];
 
       const isUsernameTaken = (u: string) => {
         return [...students, ...teachers, ...admins, ...allUsers].some((x: any) => x.username === u);
@@ -1661,6 +1670,9 @@ export default function Configuration() {
           .filter(Boolean);
       };
 
+      const hasAssignment = (a: any[], teacherId: string, sectionId: string, subjectName?: string) =>
+        a.some(x => x.teacherId === teacherId && x.sectionId === sectionId && (x.subjectName || '') === (subjectName || ''));
+
       let rowIndex = 1; // para mensajes (1 = encabezado), datos inician en 2
       for (const row of rows) {
         rowIndex++;
@@ -1691,7 +1703,7 @@ export default function Configuration() {
           updatedAt: new Date()
         } as any;
 
-        if (role === 'student') {
+  if (role === 'student') {
           const wantedCourseNorm = normalize(courseName);
           const course = courses.find((c: any) => normalize(c.name || '') === wantedCourseNorm);
           if (!course) {
@@ -1719,22 +1731,85 @@ export default function Configuration() {
             allowedSubjects
           };
           students.push(newStudent);
+          // Agregar al arreglo principal de usuarios SOLO cuando se crea el usuario
+          allUsers.push({ ...newStudent, role: 'student', password });
           createdStudents++;
         } else if (role === 'teacher') {
-          // Profesores: permitir abreviaturas (MAT, LEN, HIST, etc.) o nombres completos
+          // Profesores: permitir abreviaturas (MAT, LEN, HIST, CPC, etc.) o nombres completos
           const selectedSubjects = parseSubjectsToNames(subjectsStr);
           if (selectedSubjects.length === 0) {
             errors.push(`Profesor sin asignaturas válidas: ${name}`);
           }
-          const newTeacher = {
-            ...baseUser,
-            uniqueCode: EducationCodeGenerator.generateTeacherCode(),
-            role: 'teacher',
-            assignedSections: [],
-            selectedSubjects
-          };
-          teachers.push(newTeacher);
-          createdTeachers++;
+
+          // Intentar encontrar profesor existente por RUT/username/email (para evitar duplicados)
+          const teacherIdx = teachers.findIndex((t: any) =>
+            (t.rut && t.rut === rut) ||
+            (t.username && t.username.toLowerCase() === (baseUser.username || '').toLowerCase()) ||
+            (t.email && t.email.toLowerCase() === (baseUser.email || '').toLowerCase())
+          );
+
+          let teacherRef: any;
+          if (teacherIdx >= 0) {
+            // Fusionar materias seleccionadas
+            const prev = teachers[teacherIdx];
+            const mergedSubjects = Array.from(new Set([...(prev.selectedSubjects || []), ...selectedSubjects]));
+            teachers[teacherIdx] = { ...prev, selectedSubjects: mergedSubjects, updatedAt: new Date() };
+            teacherRef = teachers[teacherIdx];
+          } else {
+            teacherRef = {
+              ...baseUser,
+              uniqueCode: EducationCodeGenerator.generateTeacherCode(),
+              role: 'teacher',
+              assignedSections: [],
+              selectedSubjects
+            };
+            teachers.push(teacherRef);
+            createdTeachers++;
+            // Agregar al arreglo principal de usuarios SOLO cuando se crea el usuario
+            allUsers.push({ ...teacherRef, role: 'teacher', password });
+          }
+
+          // Intentar crear asignaciones si vienen curso/sección en la fila
+          const wantedCourseNorm = normalize(courseName);
+          const wantedSectionNorm = normalize(sectionName);
+          const course = courses.find((c: any) => normalize(c.name || '') === wantedCourseNorm);
+          const secs = course
+            ? sections.filter((s: any) => s.courseId === course.id && (!wantedSectionNorm || normalize(s.name || '') === wantedSectionNorm))
+            : [];
+
+          const subjectsForAssign = selectedSubjects.length > 0 ? selectedSubjects : (teacherRef.selectedSubjects || []);
+          if (course && secs.length > 0) {
+            for (const sec of secs) {
+              for (const subjectName of subjectsForAssign) {
+                if (!hasAssignment(teacherAssignments, teacherRef.id, sec.id, subjectName)) {
+                  teacherAssignments.push({
+                    id: `ta-${teacherRef.id}-${sec.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                    teacherId: teacherRef.id,
+                    teacherUsername: teacherRef.username,
+                    courseId: course.id,
+                    sectionId: sec.id,
+                    subjectName,
+                    isActive: true,
+                    createdAt: new Date().toISOString()
+                  });
+                  createdTeacherAssignments++;
+                }
+              }
+              // Sincronizar assignedSections del profesor
+              if (!Array.isArray(teacherRef.assignedSections)) teacherRef.assignedSections = [];
+              if (!teacherRef.assignedSections.includes(sec.id)) teacherRef.assignedSections.push(sec.id);
+            }
+          } else if (courseName) {
+            // Guardar pendiente si el curso/sección aún no existe
+            pendingTeacherAssignments.push({
+              rut,
+              username: baseUser.username,
+              email: baseUser.email,
+              courseName,
+              sectionName,
+              subjects: subjectsForAssign
+            });
+          }
         } else if (role === 'admin') {
           const newAdmin = {
             ...baseUser,
@@ -1745,30 +1820,108 @@ export default function Configuration() {
             password
           };
           admins.push(newAdmin);
+          // Agregar al arreglo principal de usuarios SOLO cuando se crea el usuario
+          allUsers.push({ ...newAdmin, role: 'admin', password });
           createdAdmins++;
         } else {
           errors.push(`Rol desconocido: ${getByAliases(row, ['role','rol'])}`);
           continue;
         }
 
-        // Guardar también en arreglo de usuarios principal
-        allUsers.push({ ...baseUser, password });
       }
 
       // Persistir cambios
       LocalStorageManager.setStudents(students);
       LocalStorageManager.setTeachers(teachers);
       localStorage.setItem('smart-student-administrators', JSON.stringify(admins));
-      localStorage.setItem('smart-student-users', JSON.stringify(allUsers));
+      // Deduplicar usuarios por RUT o username/email + rol para evitar múltiples entradas por filas repetidas
+      const dedupMap = new Map<string, any>();
+      for (const u of allUsers) {
+        const rutKey = cleanRut(u.rut || '') || '';
+        const idKey = rutKey || (u.username ? `u:${String(u.username).toLowerCase()}` : (u.email ? `e:${String(u.email).toLowerCase()}` : `id:${u.id}`));
+        const roleKey = String(u.role || '').toLowerCase();
+        const key = `${idKey}|${roleKey}`;
+        if (!dedupMap.has(key)) dedupMap.set(key, u);
+      }
+      const uniqueUsers = Array.from(dedupMap.values());
+      localStorage.setItem('smart-student-users', JSON.stringify(uniqueUsers));
+  localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(teacherAssignments));
+  try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel-initial' } })); } catch {}
 
-      // Recalcular contadores de secciones si agregamos estudiantes
+      // Auto: crear cursos/Secciones estándar si faltan y recalcular contadores
       try {
+        // 1) Crear cursos estándar si no existen
+        const coursesBefore = LocalStorageManager.getCourses();
+        const createCoursesRes = EducationAutomation.createStandardCourses?.(translate);
+        const coursesAfter = LocalStorageManager.getCourses();
+
+        // 2) Crear secciones A/B para todos los cursos (modo forzado asegura cobertura total)
+        const createSectionsRes = EducationAutomation.forceCreateSectionsForAllCourses?.(translate);
+
+        // 3) Recalcular contadores de estudiantes por sección
+        const recalcRes = EducationAutomation.recalculateSectionCounts?.(translate);
+
+        console.log('[BULK IMPORT][AUTO] createCourses:', createCoursesRes, 'createSections:', createSectionsRes, 'recalc:', recalcRes);
+
+        // Resolver asignaciones pendientes ahora que podrían existir cursos/secciones
+        if (pendingTeacherAssignments.length > 0) {
+          const coursesNow: any[] = LocalStorageManager.getCourses();
+          const sectionsNow: any[] = LocalStorageManager.getSections();
+
+          for (const pending of pendingTeacherAssignments) {
+            const t = teachers.find((x: any) =>
+              (pending.rut && x.rut === pending.rut) ||
+              (pending.username && String(x.username || '').toLowerCase() === String(pending.username || '').toLowerCase()) ||
+              (pending.email && String(x.email || '').toLowerCase() === String(pending.email || '').toLowerCase())
+            );
+            if (!t) continue;
+            const course = coursesNow.find((c: any) => normalize(c.name || '') === normalize(pending.courseName));
+            if (!course) continue;
+            const secs = pending.sectionName
+              ? sectionsNow.filter((s: any) => s.courseId === course.id && normalize(s.name || '') === normalize(String(pending.sectionName || '')))
+              : sectionsNow.filter((s: any) => s.courseId === course.id);
+            for (const sec of secs) {
+              for (const subjectName of pending.subjects) {
+                if (!hasAssignment(teacherAssignments, t.id, sec.id, subjectName)) {
+                  teacherAssignments.push({
+                    id: `ta-${t.id}-${sec.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                    teacherId: t.id,
+                    teacherUsername: t.username,
+                    courseId: course.id,
+                    sectionId: sec.id,
+                    subjectName,
+                    isActive: true,
+                    createdAt: new Date().toISOString()
+                  });
+                  createdTeacherAssignments++;
+                }
+              }
+              if (!Array.isArray(t.assignedSections)) t.assignedSections = [];
+              if (!t.assignedSections.includes(sec.id)) t.assignedSections.push(sec.id);
+            }
+          }
+
+          // Persistir asignaciones y profesores actualizados tras resolver pendientes
+          LocalStorageManager.setTeachers(teachers);
+          localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(teacherAssignments));
+          try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel-pending-resolved' } })); } catch {}
+        }
+
+        // 4) Disparar correcciones dinámicas si están disponibles (mantener comportamiento previo)
         if (createdStudents > 0 && typeof window.regenerarAsignacionesDinamicas === 'function') {
           window.regenerarAsignacionesDinamicas();
         }
-      } catch {}
 
-      // Notificar a otros módulos (antes del toast) para refrescar vistas
+        // 5) Notificar pestañas relacionadas para refrescar datos (Cursos y Secciones)
+        try {
+          window.dispatchEvent(new CustomEvent('coursesChanged', { detail: { source: 'bulk-import-excel' } }));
+          window.dispatchEvent(new CustomEvent('sectionsChanged', { detail: { source: 'bulk-import-excel' } }));
+        } catch {}
+      } catch (e) {
+        console.warn('[BULK IMPORT][AUTO] No se pudo completar la automatización post-carga:', e);
+      }
+
+  // Notificar a otros módulos (antes del toast) para refrescar vistas
       try {
         window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'bulk-import-excel', students: createdStudents, teachers: createdTeachers, admins: createdAdmins } }));
         if (createdStudents > 0) {
@@ -1778,7 +1931,7 @@ export default function Configuration() {
 
       toast({
         title: 'Carga masiva completada',
-        description: `Estudiantes: ${createdStudents}, Profesores: ${createdTeachers}, Admins: ${createdAdmins}. Errores: ${errors.length}`,
+        description: `Estudiantes: ${createdStudents}, Profesores: ${createdTeachers}, Admins: ${createdAdmins}. Asignaciones profesor: ${createdTeacherAssignments}. Errores: ${errors.length}`,
         variant: errors.length ? 'destructive' : 'default'
       });
 
@@ -1787,7 +1940,7 @@ export default function Configuration() {
         admins: createdAdmins,
         teachers: createdTeachers,
         students: createdStudents,
-        errors: errors.length,
+  errors: errors.length,
         errorMessages: errors,
         timestamp: new Date().toISOString()
       });
@@ -1966,6 +2119,17 @@ export default function Configuration() {
       });
 
       setShowResetDialog(false);
+
+      // Reestablecer configuración base con maxStudentsPerSection=45 para futuros inicios
+      try {
+        LocalStorageManager.setConfig({
+          allowMultipleTeachersPerSubject: false,
+          maxStudentsPerSection: 45,
+          autoGenerateUsernames: true,
+          defaultPasswordLength: 8,
+          grading: getGradingConfig?.() || undefined
+        } as any);
+      } catch {}
 
       // Refresh page
       setTimeout(() => {
@@ -2470,7 +2634,7 @@ export default function Configuration() {
                   onChange={(e) => 
                     setConfig(prev => ({ 
                       ...prev, 
-                      maxStudentsPerSection: parseInt(e.target.value) || 30 
+                      maxStudentsPerSection: parseInt(e.target.value) || 45 
                     }))
                   }
                   className="w-20"
@@ -3015,7 +3179,13 @@ export default function Configuration() {
               </div>
             ) : null}
             <div className="flex justify-end">
-              <Button variant="outline" onClick={() => setShowExcelSummaryDialog(false)}>{translate('close') || 'Cerrar'}</Button>
+              <Button
+                variant="outline"
+                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                onClick={() => setShowExcelSummaryDialog(false)}
+              >
+                {translate('close') || 'Cerrar'}
+              </Button>
             </div>
           </div>
         </DialogContent>

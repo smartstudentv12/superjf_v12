@@ -258,14 +258,14 @@ export class EducationAutomation {
         console.log(`Course ${course.name}: has A=${hasASection}, has B=${hasBSection}`);
 
         // Crear sección A si no existe
-        if (!hasASection) {
+    if (!hasASection) {
           const sectionA = {
             id: crypto.randomUUID(),
             uniqueCode: EducationCodeGenerator.generateSectionCode(),
             name: 'A',
             courseId: course.id,
             studentCount: 0,
-            maxStudents: 30,
+      maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
             updatedAt: new Date()
@@ -283,7 +283,7 @@ export class EducationAutomation {
             name: 'B',
             courseId: course.id,
             studentCount: 0,
-            maxStudents: 30,
+      maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
             updatedAt: new Date()
@@ -349,14 +349,14 @@ export class EducationAutomation {
         console.log(`Course ${course.name}: has A=${hasASection}, has B=${hasBSection}`);
 
         // Crear sección A si no existe
-        if (!hasASection) {
+    if (!hasASection) {
           const sectionA = {
             id: crypto.randomUUID(),
             uniqueCode: EducationCodeGenerator.generateSectionCode(),
             name: 'A',
             courseId: course.id,
             studentCount: 0,
-            maxStudents: 30,
+      maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
             updatedAt: new Date()
@@ -374,7 +374,7 @@ export class EducationAutomation {
             name: 'B',
             courseId: course.id,
             studentCount: 0,
-            maxStudents: 30,
+      maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
             updatedAt: new Date()
