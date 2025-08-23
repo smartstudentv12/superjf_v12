@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -9,22 +9,22 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import { useLanguage } from '@/contexts/language-context';
-import { 
-  Settings as SettingsIcon, 
-  Users, 
+import {
+  Settings as SettingsIcon,
+  Users,
   Shield,
   Database,
   Key,
   RefreshCw,
   Download,
   Upload,
-  Trash2,
   AlertTriangle,
   CheckCircle,
   UserPlus,
   GraduationCap,
   Crown,
-  Mail
+  Mail,
+  Trash2,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { LocalStorageManager, UsernameGenerator, EducationCodeGenerator } from '@/lib/education-utils';
@@ -270,11 +270,12 @@ export default function Configuration() {
         maxStudents: config.maxStudentsPerSection
       }));
       LocalStorageManager.setSections(updatedSections);
-      
+
+      // Notificar guardado exitoso
       toast({
-        title: translate('configSavedTitle') || 'Configuración guardada',
-        description: translate('configSavedDescription') || 'Los cambios se han aplicado correctamente y se han actualizado las capacidades de las secciones',
-        variant: 'default'
+        title: translate('configSavedTitle') || 'Configuration Saved',
+        description: translate('configSavedDescription') || 'Changes have been applied successfully and section capacities have been updated',
+        variant: 'default',
       });
     } catch (error) {
       toast({
@@ -289,7 +290,7 @@ export default function Configuration() {
 
   const getSystemStatistics = () => {
     try {
-      const students = LocalStorageManager.getStudents();
+  const students = LocalStorageManager.getStudents();
       const teachers = LocalStorageManager.getTeachers();
       const courses = LocalStorageManager.getCourses();
       const sections = LocalStorageManager.getSections();
@@ -597,6 +598,11 @@ export default function Configuration() {
       if (typeof window.importarDesdeAdmin === 'function' && inputEl) {
         console.log('📦 [IMPORTACIÓN AVANZADA] Usando importarDesdeAdmin(input)');
         window.importarDesdeAdmin(inputEl);
+        // Notificar inmediatamente a otros módulos; el importador avanzado puede recargar
+        try {
+          window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'import-start', source: 'admin-config' } }));
+          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'import-start' } }));
+        } catch {}
         return;
       }
 
@@ -822,6 +828,12 @@ export default function Configuration() {
             window.regenerarAsignacionesDinamicas();
           }
         }
+
+        // Despachar eventos para que otras pestañas recarguen sus datos
+        try {
+          window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'import-complete', source: 'admin-config' } }));
+          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'import-complete' } }));
+        } catch {}
       }, 2000);
 
       toast({
@@ -830,8 +842,8 @@ export default function Configuration() {
         variant: 'default'
       });
 
-      // Recargar para aplicar datos
-      setTimeout(() => { window.location.reload(); }, 3000);
+  // Recargar para aplicar datos (fallback); los eventos ya fueron emitidos
+  setTimeout(() => { try { window.location.reload(); } catch {} }, 3000);
     } catch (error) {
       toast({
         title: translate('configImportErrorTitle') || 'Error en importación',
@@ -960,6 +972,568 @@ export default function Configuration() {
         description: 'No se pudo generar la plantilla Excel',
         variant: 'destructive'
       });
+    }
+  };
+
+  // ==========================
+  // 👩‍🏫 CARGA MASIVA ASIGNACIONES PROFESORES (EXCEL)
+  // ==========================
+  const downloadTeacherAssignmentsTemplate = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const headers = ['teacherUsername','teacherEmail','course','section','subjects'];
+      const example = [
+        // Asignar profesor a una sección específica con materias
+        ['ana', 'ana@example.com', '4to Básico', 'A', 'MAT, LEN'],
+        // Asignar profesor a todas las secciones del curso (dejar section en blanco)
+        ['carlos', 'carlos@example.com', '5to Básico', '', 'HIST']
+      ];
+      const aoa = [headers, ...example];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Assignments');
+      XLSX.writeFile(wb, 'teacher-assignments-template.xlsx');
+    } catch (e) {
+      toast({
+        title: translate('configExportErrorTitle') || 'Error',
+        description: 'No se pudo generar la plantilla de asignaciones para profesores',
+        variant: 'destructive'
+      });
+    }
+  };
+
+  // ==========================
+  // 📝 CARGA MASIVA TAREAS/EVALUACIONES (EXCEL)
+  // ==========================
+  const downloadTasksEvaluationsTemplate = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const headers = ['type','title','description','date','dueDate','course','section','subject','createdBy','maxScore','weight'];
+      const example = [
+        // Tarea para una sección específica
+        ['tarea','Lectura capítulo 3','Responder preguntas','', '2025-09-05','4to Básico','A','LEN','ana','', '10'],
+        // Evaluación para todas las secciones del curso (dejar section vacío)
+        ['evaluacion','Prueba Matemáticas 1','','2025-09-10','', '4to Básico','', 'MAT','carlos','100','20']
+      ];
+      const aoa = [headers, ...example];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'TasksEvaluations');
+      XLSX.writeFile(wb, 'tasks-evaluations-template.xlsx');
+    } catch (e) {
+      toast({ title: 'Error', description: 'No se pudo generar la plantilla de tareas/evaluaciones', variant: 'destructive' });
+    }
+  };
+
+  const handleBulkTasksEvaluationsUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const XLSX = await import('xlsx');
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data, { type: 'array' });
+      const sheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+      const normalize = (s: string) => String(s || '')
+        .toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[\u00ba\u00b0]/g, '')
+        .replace(/(\d+)\s*(ro|do|to)/g, '$1')
+        .replace(/\s+/g, ' ').trim();
+      const getByAliases = (obj: any, aliases: string[]) => {
+        const key = Object.keys(obj).find(k => aliases.includes(k.trim().toLowerCase()));
+        return key ? String(obj[key]).trim() : '';
+      };
+
+      const courses: any[] = LocalStorageManager.getCourses();
+      const sections: any[] = LocalStorageManager.getSections();
+      const teachers: any[] = LocalStorageManager.getTeachers();
+      const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+
+      const tasks: any[] = JSON.parse(localStorage.getItem('smart-student-tasks') || '[]');
+      const evaluations: any[] = JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]');
+
+      const availableSubjectsAll = getAllAvailableSubjects();
+      const abbrToName = new Map<string, string>();
+      const nameToName = new Map<string, string>();
+      const normNameToName = new Map<string, string>();
+      availableSubjectsAll.forEach(s => {
+        if (s.abbreviation) abbrToName.set(String(s.abbreviation).toLowerCase(), s.name);
+        nameToName.set(s.name.toLowerCase(), s.name);
+        normNameToName.set(normalize(s.name), s.name);
+      });
+      const subjectSynonyms: Record<string, string> = {
+        'mat': 'mat','matematica': 'mat','matematicas': 'mat','matemáticas': 'mat',
+        'len': 'len','leng': 'len','lenguaje': 'len','lengua': 'len',
+        'his': 'his','hist': 'his','histo': 'his','historia': 'his',
+        'cnt': 'cnt','cn': 'cnt','ciencias': 'cnt','ciencias naturales': 'cnt',
+        'ing': 'ing','ingles': 'ing','inglés': 'ing',
+        'efi': 'efi','educacion fisica': 'efi','educación física': 'efi','ed fisica': 'efi',
+        'mus': 'mus','musica': 'mus','música': 'mus',
+        'art': 'art','artes': 'art','artes visuales': 'art',
+        'tec': 'tec','tecnologia': 'tec','tecnología': 'tec',
+        'rel': 'rel','religion': 'rel','religión': 'rel'
+      };
+      const parseSubjectName = (val: string): string => {
+        const key = normalize(val);
+        const mapped = subjectSynonyms[key] || key;
+        if (abbrToName.has(mapped)) return abbrToName.get(mapped)!;
+        if (nameToName.has(mapped)) return nameToName.get(mapped)!;
+        if (normNameToName.has(mapped)) return normNameToName.get(mapped)!;
+        return '';
+      };
+
+      const userByUsername = new Map(allUsers.map((u: any) => [String(u.username || '').toLowerCase(), u]));
+      const teacherByUsername = new Map(teachers.map((t: any) => [String(t.username || '').toLowerCase(), t]));
+      const userByEmail = new Map(allUsers.map((u: any) => [String(u.email || '').toLowerCase(), u]));
+
+      const typeMap: Record<string,string> = {
+        'task':'task','tarea':'task','tareas':'task','homework':'task',
+        'evaluation':'evaluation','evaluacion':'evaluation','evaluación':'evaluation','prueba':'evaluation','pruebas':'evaluation',
+      };
+
+      let createdTasks = 0;
+      let createdEvaluations = 0;
+      const errors: string[] = [];
+
+      let rowIndex = 1;
+      for (const row of rows) {
+        rowIndex++;
+        const typeRaw = getByAliases(row, ['type','tipo']);
+        const type = typeMap[normalize(typeRaw)] || '';
+        const title = getByAliases(row, ['title','titulo','título']);
+        const description = getByAliases(row, ['description','descripcion','descripción']);
+        const dateStr = getByAliases(row, ['date','fecha']) || '';
+        const dueStr = getByAliases(row, ['due','duedate','fechaentrega']);
+        const courseName = getByAliases(row, ['course','curso']);
+        const sectionName = getByAliases(row, ['section','seccion','sección']);
+        const subjectRaw = getByAliases(row, ['subject','asignatura']);
+        const createdByRaw = getByAliases(row, ['createdby','creadopor','profesor','teacher']);
+        const maxScoreRaw = getByAliases(row, ['maxscore','puntajemaximo']);
+        const weightRaw = getByAliases(row, ['weight','ponderacion','ponderación']);
+
+        if (!type || !title || !courseName) {
+          errors.push(`Fila ${rowIndex}: faltan type/title/course`);
+          continue;
+        }
+
+        const course = courses.find((c: any) => normalize(c.name) === normalize(courseName));
+        if (!course) {
+          errors.push(`Fila ${rowIndex}: curso no encontrado "${courseName}"`);
+          continue;
+        }
+        const sectionsForCourse = sections.filter((s: any) => s.courseId === course.id);
+        const targetSections = sectionName
+          ? sectionsForCourse.filter((s: any) => normalize(s.name) === normalize(sectionName))
+          : sectionsForCourse;
+        if (targetSections.length === 0) {
+          errors.push(`Fila ${rowIndex}: no hay secciones en curso ${course.name}`);
+          continue;
+        }
+
+        const subjectName = subjectRaw ? parseSubjectName(subjectRaw) : '';
+        let teacherUsername = '';
+        if (createdByRaw) {
+          const u = userByUsername.get(normalize(createdByRaw)) || userByEmail.get(normalize(createdByRaw));
+          teacherUsername = u?.username || createdByRaw;
+        }
+
+        const makeDateISO = (s: string) => {
+          const v = String(s || '').trim();
+          if (!v) return undefined;
+          const d = new Date(v);
+          if (!isNaN(d.getTime())) return d.toISOString();
+          // intentar formato YYYY-MM-DD
+          const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+          if (m) return new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00`).toISOString();
+          return undefined;
+        };
+        const dateISO = makeDateISO(dateStr);
+        const dueISO = makeDateISO(dueStr);
+
+        for (const sec of targetSections) {
+          if (type === 'task') {
+            const item = {
+              id: `task-${course.id}-${sec.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              title,
+              description,
+              courseId: course.id,
+              sectionId: sec.id,
+              subjectName: subjectName || undefined,
+              createdBy: teacherUsername || undefined,
+              createdAt: new Date().toISOString(),
+              dueDate: dueISO,
+              status: 'open'
+            };
+            tasks.push(item);
+            createdTasks++;
+          } else if (type === 'evaluation') {
+            const maxScore = maxScoreRaw ? Number(maxScoreRaw) : undefined;
+            const weight = weightRaw ? Number(weightRaw) : undefined;
+            const item = {
+              id: `eval-${course.id}-${sec.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              title,
+              description,
+              courseId: course.id,
+              sectionId: sec.id,
+              subjectName: subjectName || undefined,
+              createdBy: teacherUsername || undefined,
+              createdAt: new Date().toISOString(),
+              date: dateISO,
+              maxScore,
+              weight
+            };
+            evaluations.push(item);
+            createdEvaluations++;
+          }
+        }
+      }
+
+      localStorage.setItem('smart-student-tasks', JSON.stringify(tasks));
+      localStorage.setItem('smart-student-evaluations', JSON.stringify(evaluations));
+
+      try {
+        window.dispatchEvent(new CustomEvent('tasksChanged', { detail: { created: createdTasks } }));
+        window.dispatchEvent(new CustomEvent('evaluationsChanged', { detail: { created: createdEvaluations } }));
+      } catch {}
+
+      toast({
+        title: 'Carga completada',
+        description: `Tareas: ${createdTasks}, Evaluaciones: ${createdEvaluations}. Errores: ${errors.length}`,
+        variant: errors.length ? 'destructive' : 'default'
+      });
+      if (errors.length) console.warn('[TASKS/EVALUATIONS IMPORT] Detalles:', errors);
+
+      event.target.value = '';
+    } catch (e) {
+      console.error('Error al importar tareas/evaluaciones:', e);
+      toast({ title: 'Error al importar', description: 'Revisa el formato del archivo. Usa la plantilla recomendada.', variant: 'destructive' });
+      try { event.target.value = ''; } catch {}
+    }
+  };
+
+  // ==========================
+  // 📋 CARGA MASIVA ASISTENCIA (EXCEL)
+  // ==========================
+  const downloadAttendanceTemplate = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const headers = ['date','course','section','studentUsername','status','comment'];
+      const example = [
+        ['2025-09-01','4to Básico','A','felipe','present',''],
+        ['2025-09-01','4to Básico','A','maria','absent','Licencia']
+      ];
+      const aoa = [headers, ...example];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Attendance');
+      XLSX.writeFile(wb, 'attendance-template.xlsx');
+    } catch (e) {
+      toast({ title: 'Error', description: 'No se pudo generar la plantilla de asistencia', variant: 'destructive' });
+    }
+  };
+
+  const handleBulkAttendanceUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const XLSX = await import('xlsx');
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data, { type: 'array' });
+      const sheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+      const normalize = (s: string) => String(s || '')
+        .toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[\u00ba\u00b0]/g, '')
+        .replace(/(\d+)\s*(ro|do|to)/g, '$1')
+        .replace(/\s+/g, ' ').trim();
+      const getByAliases = (obj: any, aliases: string[]) => {
+        const key = Object.keys(obj).find(k => aliases.includes(k.trim().toLowerCase()));
+        return key ? String(obj[key]).trim() : '';
+      };
+
+      const courses: any[] = LocalStorageManager.getCourses();
+      const sections: any[] = LocalStorageManager.getSections();
+      const students: any[] = LocalStorageManager.getStudents();
+      const attendance: any[] = JSON.parse(localStorage.getItem('smart-student-attendance') || '[]');
+
+      const studentByUsername = new Map(students.map((s: any) => [String(s.username || '').toLowerCase(), s]));
+      const statusMap: Record<string,string> = {
+        'present':'present','presente':'present','p':'present',
+        'absent':'absent','ausente':'absent','a':'absent',
+        'late':'late','atraso':'late','tarde':'late','l':'late'
+      };
+      const makeDateISO = (s: string) => {
+        const v = String(s || '').trim();
+        if (!v) return undefined;
+        const d = new Date(v);
+        if (!isNaN(d.getTime())) return d.toISOString();
+        const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) return new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00`).toISOString();
+        return undefined;
+      };
+
+      let created = 0;
+      const errors: string[] = [];
+
+      let rowIndex = 1;
+      for (const row of rows) {
+        rowIndex++;
+        const dateStr = getByAliases(row, ['date','fecha']);
+        const courseName = getByAliases(row, ['course','curso']);
+        const sectionName = getByAliases(row, ['section','seccion','sección']);
+        const studentUsername = getByAliases(row, ['studentusername','usuario','alumno']);
+        const statusRaw = getByAliases(row, ['status','estado']);
+        const comment = getByAliases(row, ['comment','comentario','observacion','observación']);
+
+        if (!dateStr || !courseName || !sectionName || !studentUsername || !statusRaw) {
+          errors.push(`Fila ${rowIndex}: faltan campos requeridos (date, course, section, studentUsername, status)`);
+          continue;
+        }
+        const course = courses.find((c: any) => normalize(c.name) === normalize(courseName));
+        if (!course) { errors.push(`Fila ${rowIndex}: curso no encontrado "${courseName}"`); continue; }
+        const section = sections.find((s: any) => s.courseId === course.id && normalize(s.name) === normalize(sectionName));
+        if (!section) { errors.push(`Fila ${rowIndex}: sección no encontrada "${sectionName}" en ${course.name}`); continue; }
+        const student = studentByUsername.get(normalize(studentUsername));
+        if (!student) { errors.push(`Fila ${rowIndex}: estudiante no encontrado "${studentUsername}"`); continue; }
+        const status = statusMap[normalize(statusRaw)];
+        if (!status) { errors.push(`Fila ${rowIndex}: estado inválido "${statusRaw}"`); continue; }
+        const dateISO = makeDateISO(dateStr);
+        if (!dateISO) { errors.push(`Fila ${rowIndex}: fecha inválida "${dateStr}"`); continue; }
+
+        // evitar duplicados por (date, studentId, sectionId)
+        const dupIndex = attendance.findIndex((a: any) => a.date?.slice(0,10) === dateISO.slice(0,10) && a.studentId === student.id && a.sectionId === section.id);
+        const record = {
+          id: dupIndex >= 0 ? attendance[dupIndex].id : `att-${student.id}-${section.id}-${dateISO.slice(0,10)}`,
+          date: dateISO,
+          courseId: course.id,
+          sectionId: section.id,
+          studentId: student.id,
+          status,
+          comment: comment || undefined,
+          createdAt: dupIndex >= 0 ? attendance[dupIndex].createdAt : new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        if (dupIndex >= 0) {
+          attendance[dupIndex] = record;
+        } else {
+          attendance.push(record);
+          created++;
+        }
+      }
+
+      localStorage.setItem('smart-student-attendance', JSON.stringify(attendance));
+      try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { created } })); } catch {}
+
+      toast({ title: 'Asistencia actualizada', description: `Registros nuevos: ${created}. Errores: ${errors.length}` , variant: errors.length ? 'destructive' : 'default' });
+      if (errors.length) console.warn('[ATTENDANCE IMPORT] Detalles:', errors);
+      event.target.value = '';
+    } catch (e) {
+      console.error('Error al importar asistencia:', e);
+      toast({ title: 'Error al importar', description: 'Revisa el formato del archivo. Usa la plantilla recomendada.', variant: 'destructive' });
+      try { event.target.value = ''; } catch {}
+    }
+  };
+
+  const handleBulkTeacherAssignmentsUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const XLSX = await import('xlsx');
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data, { type: 'array' });
+      const sheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+      const normalize = (s: string) => String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[\u00ba\u00b0]/g, '')
+        .replace(/(\d+)\s*(ro|do|to)/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const getByAliases = (obj: any, aliases: string[]) => {
+        const key = Object.keys(obj).find(k => aliases.includes(k.trim().toLowerCase()));
+        return key ? String(obj[key]).trim() : '';
+      };
+
+      const courses: any[] = LocalStorageManager.getCourses();
+      const sections: any[] = LocalStorageManager.getSections();
+      const teachers: any[] = LocalStorageManager.getTeachers();
+      const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+      const teacherAssignments: any[] = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
+
+      const availableSubjectsAll = getAllAvailableSubjects();
+      const abbrToName = new Map<string, string>();
+      const nameToName = new Map<string, string>();
+      const normNameToName = new Map<string, string>();
+      availableSubjectsAll.forEach(s => {
+        if (s.abbreviation) abbrToName.set(String(s.abbreviation).toLowerCase(), s.name);
+        nameToName.set(s.name.toLowerCase(), s.name);
+        normNameToName.set(normalize(s.name), s.name);
+      });
+      const synonyms: Record<string, string> = {
+        'mat': 'mat','matematica': 'mat','matematicas': 'mat','matemáticas': 'mat',
+        'len': 'len','leng': 'len','lenguaje': 'len','lengua': 'len',
+        'his': 'his','hist': 'his','histo': 'his','historia': 'his',
+        'cnt': 'cnt','cn': 'cnt','ciencias': 'cnt','ciencias naturales': 'cnt',
+        'ing': 'ing','ingles': 'ing','inglés': 'ing',
+        'efi': 'efi','educacion fisica': 'efi','educación física': 'efi','ed fisica': 'efi',
+        'mus': 'mus','musica': 'mus','música': 'mus',
+        'art': 'art','artes': 'art','artes visuales': 'art',
+        'tec': 'tec','tecnologia': 'tec','tecnología': 'tec',
+        'rel': 'rel','religion': 'rel','religión': 'rel'
+      };
+      const parseSubjectsToNames = (subjectsStr: string): string[] => {
+        if (!subjectsStr || !subjectsStr.trim()) return [];
+        return subjectsStr
+          .split(',')
+          .map(t => t.trim())
+          .filter(Boolean)
+          .map(t => {
+            const key = normalize(t);
+            const mapped = synonyms[key] || key;
+            if (abbrToName.has(mapped)) return abbrToName.get(mapped)!;
+            if (nameToName.has(mapped)) return nameToName.get(mapped)!;
+            if (normNameToName.has(mapped)) return normNameToName.get(mapped)!;
+            return '';
+          })
+          .filter(Boolean);
+      };
+
+      let created = 0;
+      let updatedTeachers = 0;
+      const errors: string[] = [];
+      const assignmentsToAdd: any[] = [];
+
+      const teacherByUsername = new Map(teachers.map((t: any) => [String(t.username || '').toLowerCase(), t]));
+      const userByEmail = new Map(allUsers.map((u: any) => [String(u.email || '').toLowerCase(), u]));
+
+      const hasAssignment = (a: any[], teacherId: string, sectionId: string, subjectName?: string) =>
+        a.some(x => x.teacherId === teacherId && x.sectionId === sectionId && (x.subjectName || '') === (subjectName || ''));
+
+      let rowIndex = 1;
+      for (const row of rows) {
+        rowIndex++;
+        const teacherUsername = getByAliases(row, ['teacherusername','profesor','usuario']);
+        const teacherEmail = getByAliases(row, ['teacheremail','email','correo']);
+        const courseName = getByAliases(row, ['course','curso']);
+        const sectionName = getByAliases(row, ['section','sección','seccion']);
+        const subjectsStr = getByAliases(row, ['subjects','asignaturas']);
+
+        if (!teacherUsername && !teacherEmail) {
+          errors.push(`Fila ${rowIndex}: Falta teacherUsername o teacherEmail`);
+          continue;
+        }
+        if (!courseName) {
+          errors.push(`Fila ${rowIndex}: Falta curso`);
+          continue;
+        }
+
+        // Encontrar profesor por username o email
+        let teacher = teacherByUsername.get(String(teacherUsername || '').toLowerCase());
+        if (!teacher && teacherEmail) {
+          const u = userByEmail.get(String(teacherEmail).toLowerCase());
+          if (u) teacher = teachers.find((t: any) => t.username === u.username);
+        }
+        if (!teacher) {
+          errors.push(`Fila ${rowIndex}: Profesor no encontrado (${teacherUsername || teacherEmail})`);
+          continue;
+        }
+
+        const wantedCourseNorm = normalize(courseName);
+        const course = courses.find((c: any) => normalize(c.name || '') === wantedCourseNorm);
+        if (!course) {
+          const disponibles = courses.map((c:any)=>c.name).join(', ');
+          errors.push(`Fila ${rowIndex}: Curso no encontrado "${courseName}". Disponibles: ${disponibles}`);
+          continue;
+        }
+
+        const sectionsForCourse = sections.filter((s: any) => s.courseId === course.id);
+        const targetSections = sectionName
+          ? sectionsForCourse.filter((s: any) => normalize(s.name || '') === normalize(sectionName))
+          : sectionsForCourse; // si no hay sección, asignar a todas las secciones del curso
+        if (targetSections.length === 0) {
+          errors.push(`Fila ${rowIndex}: No hay secciones para el curso ${course.name}`);
+          continue;
+        }
+
+        const subjects = parseSubjectsToNames(subjectsStr);
+        const subjectsForAssign = subjects.length > 0
+          ? subjects
+          : (Array.isArray(teacher.selectedSubjects) && teacher.selectedSubjects.length > 0
+              ? teacher.selectedSubjects
+              : ['General']);
+
+        // Crear asignaciones
+        for (const sec of targetSections) {
+          for (const subjectName of subjectsForAssign) {
+            if (!hasAssignment(teacherAssignments, teacher.id, sec.id, subjectName) &&
+                !hasAssignment(assignmentsToAdd, teacher.id, sec.id, subjectName)) {
+              assignmentsToAdd.push({
+                id: `ta-${teacher.id}-${sec.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                teacherId: teacher.id,
+                teacherUsername: teacher.username,
+                sectionId: sec.id,
+                subjectName,
+                createdAt: new Date().toISOString(),
+                isActive: true,
+                source: 'bulk-excel'
+              });
+              created++;
+            }
+          }
+          // actualizar assignedSections del profesor
+          if (!Array.isArray(teacher.assignedSections)) teacher.assignedSections = [];
+          if (!teacher.assignedSections.includes(sec.id)) {
+            teacher.assignedSections.push(sec.id);
+            updatedTeachers++;
+          }
+        }
+      }
+
+      if (assignmentsToAdd.length > 0) {
+        const nextAssignments = [...teacherAssignments, ...assignmentsToAdd];
+        localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(nextAssignments));
+      }
+
+      if (updatedTeachers > 0) {
+        const newTeachers = teachers.map((t: any) => t.id === teachers.find((x:any)=> x.id===t.id)?.id ? t : t);
+        // t ya fue mutado arriba; persistimos arreglo actualizado
+        LocalStorageManager.setTeachers(teachers);
+      }
+
+      // Eventos para refrescar UI
+      try {
+        window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel', created } }));
+        window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'bulk-teacher-assignments', created } }));
+      } catch {}
+
+      toast({
+        title: 'Asignaciones cargadas',
+        description: `Asignaciones creadas: ${created}. Errores: ${errors.length}`,
+        variant: errors.length ? 'destructive' : 'default'
+      });
+      if (errors.length) console.warn('[TEACHER ASSIGNMENTS IMPORT] Detalles:', errors);
+
+      // limpiar input
+      event.target.value = '';
+    } catch (e) {
+      console.error('Error al importar asignaciones de profesores:', e);
+      toast({
+        title: 'Error al importar',
+        description: 'Revisa el formato del archivo. Usa la plantilla recomendada.',
+        variant: 'destructive'
+      });
+      try { event.target.value = ''; } catch {}
     }
   };
 
@@ -1191,6 +1765,14 @@ export default function Configuration() {
       try {
         if (createdStudents > 0 && typeof window.regenerarAsignacionesDinamicas === 'function') {
           window.regenerarAsignacionesDinamicas();
+        }
+      } catch {}
+
+      // Notificar a otros módulos (antes del toast) para refrescar vistas
+      try {
+        window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'bulk-import-excel', students: createdStudents, teachers: createdTeachers, admins: createdAdmins } }));
+        if (createdStudents > 0) {
+          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'bulk-import-excel' } }));
         }
       } catch {}
 
@@ -1650,6 +2232,14 @@ export default function Configuration() {
       const updatedAllUsers = [...allUsers, newUserForMain];
       localStorage.setItem('smart-student-users', JSON.stringify(updatedAllUsers));
       
+      // Disparar eventos de sincronización global
+      try {
+        window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'create', userType: createUserFormData.role, source: 'admin-config' } }));
+        if (createUserFormData.role === 'student') {
+          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'create' } }));
+        }
+      } catch {}
+
       console.log('✅ [USUARIO DEBUG] Usuario guardado en smart-student-users');
       console.log('📊 [USUARIO DEBUG] Total usuarios ahora:', updatedAllUsers.length);
 
@@ -1976,8 +2566,8 @@ export default function Configuration() {
         <CardContent>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             {/* Export Data */}
-            <div className="p-4 border rounded-lg">
-              <h4 className="font-medium mb-2 flex items-center">
+            <div className="p-4 border border-blue-200 rounded-lg">
+              <h4 className="font-medium mb-2 flex items-center text-blue-600">
                 <Download className="w-4 h-4 mr-2 text-blue-500" />
                 {translate('configExportDataTitle') || 'Exportar Datos'}
               </h4>
@@ -1987,7 +2577,7 @@ export default function Configuration() {
               <Button 
                 onClick={exportSystemData}
                 variant="outline" 
-                className="w-full"
+                className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
               >
                 <Download className="w-4 h-4 mr-2" />
                 {translate('configExportButton') || 'Exportar'}
@@ -1995,8 +2585,8 @@ export default function Configuration() {
             </div>
 
             {/* Import Data */}
-            <div className="p-4 border rounded-lg">
-              <h4 className="font-medium mb-2 flex items-center">
+            <div className="p-4 border border-green-200 rounded-lg">
+              <h4 className="font-medium mb-2 flex items-center text-green-600">
                 <Upload className="w-4 h-4 mr-2 text-green-500" />
                 {translate('configImportDataTitle') || 'Importar Datos'}
               </h4>
@@ -2014,7 +2604,7 @@ export default function Configuration() {
                 <Button 
                   onClick={() => document.getElementById('import-file')?.click()}
                   variant="outline" 
-                  className="w-full"
+                  className="w-full border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800"
                 >
                   <Upload className="w-4 h-4 mr-2" />
                   {translate('configImportButton') || 'Importar'}
@@ -2061,7 +2651,7 @@ export default function Configuration() {
                   }
                 }}
                 variant="outline" 
-                className="w-full border-yellow-300 text-yellow-700 hover:bg-yellow-50"
+                className="w-full border-yellow-300 text-yellow-700 hover:bg-yellow-50 hover:text-yellow-800"
               >
                 <CheckCircle className="w-4 h-4 mr-2" />
                 {translate('configValidateButton') || 'Validate'}
@@ -2109,35 +2699,129 @@ export default function Configuration() {
                   }
                 }}
                 variant="outline" 
-                className="w-full border-green-300 text-green-700 hover:bg-green-50"
+                className="w-full border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800"
               >
                 <RefreshCw className="w-4 h-4 mr-2" />
                 {translate('configAutoFixButton') || 'Fix'}
               </Button>
             </div>
+            {/* Cierre primera fila */}
+          </div>
 
-            {/* Reset System */}
-            <div className="p-4 border border-red-200 rounded-lg md:col-span-2 lg:col-span-4">
-              <h4 className="font-medium mb-2 flex items-center text-green-600">
-                <AlertTriangle className="w-4 h-4 mr-2" />
-                {translate('configAutoFixTitle') || 'Auto-Correct'}
+          {/* Segunda fila: Carga masiva + Reiniciar (3 columnas) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-6">
+
+            {/* Carga masiva por Excel */}
+            <div className="p-4 border border-purple-200 rounded-lg flex flex-col">
+              <h4 className="font-medium mb-2 flex items-center">
+                <Upload className="w-4 h-4 mr-2 text-purple-500" />
+                {translate('configBulkExcelTitle') || 'Bulk upload by Excel'}
               </h4>
-              <p className="text-sm text-muted-foreground mb-3">
-                {translate('configAutoFixDesc') || 'Apply dynamic assignment correction automatically'}
+              <p className="text-sm text-muted-foreground mb-3 text-justify">
+                {translate('configBulkExcelDesc') || 'Download the template, fill in the users and upload it to create students, teachers, and administrators with basic assignments. If the "subjects" field is empty for a student, they will be enabled for all subjects in the course. For teachers, use subject abbreviations (e.g., MAT, LEN, HIST).'}
               </p>
-              
+              {/* Pasos sugeridos para evitar errores en la carga */}
+              <ol className="text-sm list-decimal ml-5 mb-3 text-muted-foreground">
+                <li>{translate('configBulkExcelStep1') || 'Create courses'}</li>
+                <li>{translate('configBulkExcelStep2') || 'Create sections'}</li>
+                <li>{translate('configBulkExcelStep3') || 'Then upload the information with the Excel'}</li>
+              </ol>
+              {/* input oculto fuera para permitir flex-1 en ambos botones */}
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={handleBulkExcelUpload}
+                className="hidden"
+                id="excel-file"
+              />
+              <div className="flex flex-col sm:flex-row gap-2 mt-auto">
+                <Button 
+                  onClick={downloadUsersExcelTemplate}
+                  variant="outline"
+                  disabled={isExcelProcessing}
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                >
+                  <Download className="w-4 h-4 mr-2" />
+                  {translate('configBulkExcelDownloadTpl') || 'Download template'}
+                </Button>
+                <Button 
+                  onClick={() => document.getElementById('excel-file')?.click()}
+                  variant="outline"
+                  disabled={isExcelProcessing}
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                >
+                  <Upload className="w-4 h-4 mr-2" />
+                  {isExcelProcessing ? (translate('processing') || 'Processing...') : (translate('configBulkExcelUpload') || 'Upload Excel')}
+                </Button>
+              </div>
+
+            </div>
+
+            {/* Carga masiva de asignaciones de profesores */}
+            <div className="p-4 border border-indigo-200 rounded-lg flex flex-col">
+              <h4 className="font-medium mb-2 flex items-center">
+                <Upload className="w-4 h-4 mr-2 text-indigo-500" />
+                {translate('configBulkTeacherAssignmentsTitle') || 'Bulk upload: Teacher Assignments'}
+              </h4>
+              <p className="text-sm text-muted-foreground mb-3 text-justify">
+                {translate('configBulkTeacherAssignmentsDesc') || 'Upload an Excel to assign teachers to courses/sections and subjects. If you leave “section” empty, it will apply to all sections in the course.'}
+              </p>
+              <ol className="text-sm list-decimal ml-5 mb-3 text-muted-foreground">
+                <li>{translate('configBulkTeacherAssignmentsStep1') || 'Make sure courses and sections are created'}</li>
+                <li>{translate('configBulkTeacherAssignmentsStep2') || 'Teachers must exist in the system'}</li>
+                <li>{translate('configBulkTeacherAssignmentsStep3') || 'Use subject abbreviations (e.g., MAT, LEN) or full names'}</li>
+              </ol>
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={handleBulkTeacherAssignmentsUpload}
+                className="hidden"
+                id="excel-teacher-assignments-file"
+              />
+        <div className="flex flex-col sm:flex-row gap-2 mt-auto">
+                <Button 
+                  onClick={downloadTeacherAssignmentsTemplate}
+                  variant="outline"
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                >
+                  <Download className="w-4 h-4 mr-2" />
+                  {translate('configBulkTeacherAssignmentsDownloadTpl') || 'Download template'}
+                </Button>
+                <Button 
+                  onClick={() => document.getElementById('excel-teacher-assignments-file')?.click()}
+                  variant="outline"
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                >
+                  <Upload className="w-4 h-4 mr-2" />
+                  {translate('configBulkTeacherAssignmentsUpload') || 'Upload Excel of assignments'}
+                </Button>
+              </div>
+            </div>
+
+            {/* Reset System (a la derecha) */}
+            <div className="p-4 border border-red-200 rounded-lg">
+              <h4 className="font-medium mb-2 flex items-center text-red-600">
+                <AlertTriangle className="w-4 h-4 mr-2" />
+                {translate('configResetSystemTitle') || 'Reset System'}
+              </h4>
+              <p className="text-sm text-muted-foreground mb-4 text-justify">
+                {translate('configResetSystemDescDetailed') || translate('configResetSystemDesc') || 'Delete all system data (irreversible)'}
+              </p>
+
               <Dialog open={showResetDialog} onOpenChange={setShowResetDialog}>
-                <DialogTrigger asChild>
-                  <Button variant="destructive" className="w-full">
-                    <Trash2 className="w-4 h-4 mr-2" />
-                    {translate('configResetButton') || 'Reiniciar'}
-                  </Button>
-                </DialogTrigger>
+                <div className="flex justify-center mt-4 md:mt-6 lg:mt-8">
+                  <DialogTrigger asChild>
+                    <Button variant="destructive" className="w-full md:w-5/6 lg:w-5/6 max-w-xl h-16 text-lg font-semibold shadow-lg">
+                      <Trash2 className="w-5 h-5 mr-2" />
+                      {translate('configResetButton') || 'Reset'}
+                    </Button>
+                  </DialogTrigger>
+                </div>
                 <DialogContent>
                   <DialogHeader>
                     <DialogTitle className="flex items-center">
                       <AlertTriangle className="w-5 h-5 mr-2" />
-                      {translate('configConfirmResetTitle') || 'Confirmar Reinicio del Sistema'}
+                      {translate('configConfirmResetTitle') || 'Confirm System Reset'}
                     </DialogTitle>
                   </DialogHeader>
                   <div>
@@ -2171,52 +2855,6 @@ export default function Configuration() {
                 </DialogContent>
               </Dialog>
             </div>
-
-            {/* Carga masiva por Excel (mover al final) */}
-            <div className="p-4 border rounded-lg lg:col-span-4">
-              <h4 className="font-medium mb-2 flex items-center">
-                <Upload className="w-4 h-4 mr-2 text-purple-500" />
-                {translate('configBulkExcelTitle') || 'Bulk upload by Excel'}
-              </h4>
-              <p className="text-sm text-muted-foreground mb-3">
-                {translate('configBulkExcelDesc') || 'Download the template, fill in the users and upload it to create students, teachers, and administrators with basic assignments. If the "subjects" field is empty for a student, they will be enabled for all subjects in the course. For teachers, use subject abbreviations (e.g., MAT, LEN, HIST).'}
-              </p>
-              {/* Pasos sugeridos para evitar errores en la carga */}
-              <ol className="text-sm list-decimal ml-5 mb-3 text-muted-foreground">
-                <li>{translate('configBulkExcelStep1') || 'Create courses'}</li>
-                <li>{translate('configBulkExcelStep2') || 'Create sections'}</li>
-                <li>{translate('configBulkExcelStep3') || 'Then upload the information with the Excel'}</li>
-              </ol>
-              {/* input oculto fuera para permitir flex-1 en ambos botones */}
-              <input
-                type="file"
-                accept=".xlsx,.xls"
-                onChange={handleBulkExcelUpload}
-                className="hidden"
-                id="excel-file"
-              />
-              <div className="flex flex-col sm:flex-row gap-2">
-                <Button 
-                  onClick={downloadUsersExcelTemplate}
-                  variant="outline"
-                  disabled={isExcelProcessing}
-                  className="flex-1"
-                >
-                  <Download className="w-4 h-4 mr-2" />
-                  {translate('configBulkExcelDownloadTpl') || 'Download template'}
-                </Button>
-                <Button 
-                  onClick={() => document.getElementById('excel-file')?.click()}
-                  variant="outline"
-                  disabled={isExcelProcessing}
-                  className="flex-1"
-                >
-                  <Upload className="w-4 h-4 mr-2" />
-                  {isExcelProcessing ? (translate('processing') || 'Processing...') : (translate('configBulkExcelUpload') || 'Upload Excel')}
-                </Button>
-              </div>
-
-            </div>
           </div>
         </CardContent>
       </Card>
@@ -2232,7 +2870,7 @@ export default function Configuration() {
         <CardContent>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* Regenerate Passwords */}
-            <div className="p-4 border rounded-lg">
+            <div className="p-4 border rounded-lg flex flex-col flex-1">
               <h4 className="font-medium mb-2 flex items-center">
                 <Key className="w-4 h-4 mr-2 text-orange-500" />
                 {translate('configRegeneratePasswordsTitle') || 'Regenerar Contraseñas'}
@@ -2244,7 +2882,7 @@ export default function Configuration() {
                 onClick={regeneratePasswords}
                 disabled={isLoading}
                 variant="outline" 
-                className="w-full"
+                className="mt-auto w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
               >
                 <RefreshCw className="w-4 h-4 mr-2" />
                 {translate('configRegenerateAllButton') || 'Regenerar Todas'}
@@ -2252,7 +2890,7 @@ export default function Configuration() {
             </div>
 
             {/* ✅ NUEVO: Reparar Usuarios */}
-            <div className="p-4 border rounded-lg">
+            <div className="p-4 border rounded-lg flex flex-col flex-1">
               <h4 className="font-medium mb-2 flex items-center">
                 <Shield className="w-4 h-4 mr-2 text-blue-500" />
                 {translate('configRepairUsersTitle') || 'Reparar Usuarios'}
@@ -2264,7 +2902,7 @@ export default function Configuration() {
                 onClick={repairExistingUsers}
                 disabled={isLoading}
                 variant="outline" 
-                className="w-full"
+                className="mt-auto w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
               >
                 <CheckCircle className="w-4 h-4 mr-2" />
                 {translate('configRepairUsersButton') || 'Reparar Usuarios'}
@@ -2272,7 +2910,7 @@ export default function Configuration() {
             </div>
 
             {/* System Health */}
-            <div className="p-4 border rounded-lg">
+            <div className="p-4 border rounded-lg flex flex-col h-full">
               <h4 className="font-medium mb-2 flex items-center">
                 <CheckCircle className="w-4 h-4 mr-2 text-green-500" />
                 {translate('configSystemStatusTitle') || 'Estado del Sistema'}
@@ -2296,21 +2934,7 @@ export default function Configuration() {
         </CardContent>
       </Card>
 
-      {/* Users Management Section */}
-      <UserManagementSection 
-        showCreateUserDialog={showCreateUserDialog}
-        setShowCreateUserDialog={setShowCreateUserDialog}
-        createUserFormData={createUserFormData}
-        setCreateUserFormData={setCreateUserFormData}
-        handleCreateUser={handleCreateUser}
-        resetCreateUserForm={resetCreateUserForm}
-        getRoleColor={getRoleColor}
-        getRoleIcon={getRoleIcon}
-        availableCourses={availableCourses}
-        availableSections={availableSections}
-        availableSubjects={availableSubjects}
-        refreshUsers={refreshUsers}
-      />
+  {/* Users Management Section — moved to bottom */}
 
   {/* Modal de confirmación de importación (UI del proyecto) */}
       <Dialog open={showImportConfirmDialog} onOpenChange={setShowImportConfirmDialog}>
@@ -2366,21 +2990,21 @@ export default function Configuration() {
               ) : (
                 <CheckCircle className="w-5 h-5 mr-2 text-green-600" />
               )}
-              Resultado de la última carga
+              {translate('configBulkExcelLastResultTitle') || 'Last bulk upload result'}
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             {excelImportSummary && (
               <div className="text-sm space-y-1">
-                <div>Admins: <span className="font-semibold">{excelImportSummary.admins}</span></div>
-                <div>Profesores: <span className="font-semibold">{excelImportSummary.teachers}</span></div>
-                <div>Estudiantes: <span className="font-semibold">{excelImportSummary.students}</span></div>
-                <div>Errores: <span className={`font-semibold ${excelImportSummary.errors ? 'text-red-600' : ''}`}>{excelImportSummary.errors}</span></div>
+                <div>{translate('configAdmins') || 'Admins'}: <span className="font-semibold">{excelImportSummary.admins}</span></div>
+                <div>{translate('configTeachers') || 'Teachers'}: <span className="font-semibold">{excelImportSummary.teachers}</span></div>
+                <div>{translate('configStudents') || 'Students'}: <span className="font-semibold">{excelImportSummary.students}</span></div>
+                <div>{translate('configErrors') || 'Errors'}: <span className={`font-semibold ${excelImportSummary.errors ? 'text-red-600' : ''}`}>{excelImportSummary.errors}</span></div>
               </div>
             )}
             {excelImportSummary?.errors && excelImportSummary?.errorMessages?.length ? (
               <div className="text-xs">
-                <div className="font-medium mb-1">Detalles de errores:</div>
+                <div className="font-medium mb-1">{translate('configErrorDetails') || 'Error details:'}</div>
                 <ul className="list-disc list-inside space-y-1 max-h-64 overflow-auto pr-2">
                   {excelImportSummary.errorMessages.map((msg, idx) => (
                     <li key={`excel-error-dialog-${idx}`} className="text-red-700 dark:text-red-300">
@@ -2391,11 +3015,85 @@ export default function Configuration() {
               </div>
             ) : null}
             <div className="flex justify-end">
-              <Button variant="outline" onClick={() => setShowExcelSummaryDialog(false)}>Cerrar</Button>
+              <Button variant="outline" onClick={() => setShowExcelSummaryDialog(false)}>{translate('close') || 'Cerrar'}</Button>
             </div>
           </div>
         </DialogContent>
       </Dialog>
+
+  {/* Secciones: Carga masiva (Tareas/Evaluaciones + Asistencia) en la misma fila */}
+  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+  <Card className="h-full">
+        <CardHeader>
+          <CardTitle className="flex items-center">
+            <Upload className="w-5 h-5 mr-2" />
+            {translate('configBulkTasksEvaluationsTitle') || 'Bulk upload: Tasks and Evaluations'}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+      <div className="p-4 border rounded-lg flex flex-col h-full">
+            <p className="text-sm text-muted-foreground mb-3">
+              {translate('configBulkTasksEvaluationsDesc') || 'Use Excel to create tasks or evaluations by course/section. “test” is considered an evaluation.'}
+            </p>
+            <input type="file" accept=".xlsx,.xls" onChange={handleBulkTasksEvaluationsUpload} className="hidden" id="excel-tasksevals-file" />
+            <div className="mt-auto">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+                <Button onClick={downloadTasksEvaluationsTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Download className="w-4 h-4 mr-2" /> {translate('configDownloadTemplate') || 'Download template'}
+                </Button>
+                <Button onClick={() => document.getElementById('excel-tasksevals-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Upload className="w-4 h-4 mr-2" /> {translate('configUploadTasksEvaluationsExcel') || 'Upload tasks/evaluations Excel'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+  {/* Sección: Carga masiva Asistencia */}
+  <Card className="h-full">
+        <CardHeader>
+          <CardTitle className="flex items-center">
+            <Upload className="w-5 h-5 mr-2" />
+            {translate('configBulkAttendanceTitle') || 'Bulk upload: Attendance'}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+      <div className="p-4 border rounded-lg flex flex-col h-full">
+            <p className="text-sm text-muted-foreground mb-3">
+              {translate('configBulkAttendanceDesc') || 'Record attendance by student, date and section. States: present, absent, tardy.'}
+            </p>
+            <input type="file" accept=".xlsx,.xls" onChange={handleBulkAttendanceUpload} className="hidden" id="excel-attendance-file" />
+            <div className="mt-auto">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-8">
+                <Button onClick={downloadAttendanceTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Download className="w-4 h-4 mr-2" /> {translate('configDownloadTemplate') || 'Download template'}
+                </Button>
+                <Button onClick={() => document.getElementById('excel-attendance-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Upload className="w-4 h-4 mr-2" /> {translate('configUploadAttendanceExcel') || 'Upload attendance Excel'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+  </div>
+
+  {/* Todos los Usuarios del Sistema (ubicado al final) */}
+      <UserManagementSection 
+        showCreateUserDialog={showCreateUserDialog}
+        setShowCreateUserDialog={setShowCreateUserDialog}
+        createUserFormData={createUserFormData}
+        setCreateUserFormData={setCreateUserFormData}
+        handleCreateUser={handleCreateUser}
+        resetCreateUserForm={resetCreateUserForm}
+        getRoleColor={getRoleColor}
+        getRoleIcon={getRoleIcon}
+        availableCourses={availableCourses}
+        availableSections={availableSections}
+        availableSubjects={availableSubjects}
+        refreshUsers={refreshUsers}
+      />
     </div>
   );
 }
@@ -2578,6 +3276,14 @@ function UserManagementSection({
       const updatedMainUsers = mainUsers.filter((u: any) => u.username !== userToDelete.username);
       localStorage.setItem('smart-student-users', JSON.stringify(updatedMainUsers));
 
+      // Notificar eliminación
+      try {
+        window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'delete', userType: userToDelete.type, source: 'admin-config' } }));
+        if (userToDelete.type === 'student') {
+          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'delete' } }));
+        }
+      } catch {}
+
       loadAllUsers();
       setShowDeleteDialog(false);
       setUserToDelete(null);
@@ -2646,6 +3352,7 @@ function UserManagementSection({
               variant={filterRole === 'all' ? 'default' : 'outline'}
               onClick={() => setFilterRole('all')}
               size="sm"
+              className={filterRole === 'all' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
             >
               {translate('configFilterAll') || 'Todos'} ({allUsers.length})
             </Button>
@@ -2653,6 +3360,7 @@ function UserManagementSection({
               variant={filterRole === 'admin' ? 'default' : 'outline'}
               onClick={() => setFilterRole('admin')}
               size="sm"
+              className={filterRole === 'admin' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
             >
               {translate('configFilterAdmins') || 'Admins'} ({allUsers.filter(u => u.type === 'admin').length})
             </Button>
@@ -2660,6 +3368,7 @@ function UserManagementSection({
               variant={filterRole === 'teacher' ? 'default' : 'outline'}
               onClick={() => setFilterRole('teacher')}
               size="sm"
+              className={filterRole === 'teacher' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
             >
               {translate('configFilterTeachers') || 'Profesores'} ({allUsers.filter(u => u.type === 'teacher').length})
             </Button>
@@ -2667,6 +3376,7 @@ function UserManagementSection({
               variant={filterRole === 'student' ? 'default' : 'outline'}
               onClick={() => setFilterRole('student')}
               size="sm"
+              className={filterRole === 'student' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
             >
               {translate('configFilterStudents') || 'Estudiantes'} ({allUsers.filter(u => u.type === 'student').length})
             </Button>
@@ -2728,7 +3438,7 @@ function UserManagementSection({
                           size="sm"
                           variant="outline"
                           onClick={() => handleEditUser(user)}
-                          className="bg-blue-500 hover:bg-blue-600 text-white border-blue-500"
+                          className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
                         >
                           <Key className="w-3 h-3 mr-1" />
                           {translate('configEditButton') || 'Editar'}
@@ -2737,7 +3447,7 @@ function UserManagementSection({
                           size="sm"
                           variant="outline"
                           onClick={() => handleDeleteUser(user)}
-                          className="text-red-600 hover:text-red-700"
+                          className="text-red-600 border-blue-300 hover:bg-blue-50 hover:text-blue-800 transition-colors"
                         >
                           <Trash2 className="w-3 h-3 mr-1" />
                           {translate('configDeleteButton') || 'Eliminar'}
@@ -2984,6 +3694,14 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
           : u
       );
       localStorage.setItem('smart-student-users', JSON.stringify(updatedMainUsers));
+
+      // Eventos de actualización para sincronizar otras vistas
+      try {
+        window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'update', userType: user.type, source: 'admin-config' } }));
+        if (user.type === 'student') {
+          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'update' } }));
+        }
+      } catch {}
 
       onUserUpdated();
       onClose();

@@ -1,3 +1,35 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 "use client";
 
 import { useState, useEffect } from 'react';
@@ -99,13 +131,15 @@ export default function UserManagement() {
       loadData();
     };
 
-    window.addEventListener('teacherAssignmentsChanged', handleCustomStorageChange);
-    window.addEventListener('studentAssignmentsChanged', handleCustomStorageChange);
+  window.addEventListener('teacherAssignmentsChanged', handleCustomStorageChange);
+  window.addEventListener('studentAssignmentsChanged', handleCustomStorageChange);
+  window.addEventListener('usersUpdated', handleCustomStorageChange);
 
     return () => {
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('teacherAssignmentsChanged', handleCustomStorageChange);
-      window.removeEventListener('studentAssignmentsChanged', handleCustomStorageChange);
+  window.removeEventListener('studentAssignmentsChanged', handleCustomStorageChange);
+  window.removeEventListener('usersUpdated', handleCustomStorageChange);
     };
   }, []);
 
@@ -150,6 +184,13 @@ export default function UserManagement() {
       setAdministrators(migratedAdmins);
       setCourses(coursesData);
       setSections(sectionsData);
+
+      // Asegurar que las asignaciones de estudiantes existan y estén sincronizadas
+      try {
+        ensureStudentAssignmentsConsistency(studentsData);
+      } catch (e) {
+        console.warn('[UserManagement] No se pudo asegurar la consistencia de asignaciones:', e);
+      }
     } catch (error) {
       console.error('Error loading data:', error);
       toast({
@@ -157,6 +198,48 @@ export default function UserManagement() {
         description: translate('userManagementCouldNotLoadData') || 'Could not load data',
         variant: 'destructive'
       });
+    }
+  };
+
+  // Garantiza que exista un registro en smart-student-student-assignments por cada estudiante con courseId+sectionId
+  const ensureStudentAssignmentsConsistency = (studentsList: Student[]) => {
+    const existing: any[] = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
+    const keySet = new Set(existing.map(a => `${a.studentId}:${a.sectionId}`));
+    const toAdd: any[] = [];
+
+    for (const s of studentsList) {
+      if (!s?.id || !s.courseId || !s.sectionId) continue;
+      const key = `${s.id}:${s.sectionId}`;
+      if (!keySet.has(key)) {
+        toAdd.push({
+          id: `sa-${s.id}-${s.sectionId}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          studentId: s.id,
+          courseId: s.courseId,
+          sectionId: s.sectionId,
+          isActive: true,
+          assignedAt: new Date().toISOString(),
+          source: 'user-management-auto'
+        });
+        keySet.add(key);
+      }
+    }
+
+    if (toAdd.length > 0) {
+      const next = [...existing, ...toAdd];
+      localStorage.setItem('smart-student-student-assignments', JSON.stringify(next));
+      // Recalcular contadores de secciones si la automatización está disponible
+      try {
+        const result = EducationAutomation.recalculateSectionCounts?.(translate);
+        if (result?.success) {
+          const updatedSections = LocalStorageManager.getSections();
+          setSections(updatedSections);
+        }
+      } catch {}
+
+      // Notificar a otros módulos para refrescar
+      window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', {
+        detail: { action: 'auto-ensure', added: toAdd.length, timestamp: new Date().toISOString() }
+      }));
     }
   };
 
@@ -655,8 +738,8 @@ export default function UserManagement() {
     const course = courses.find(c => c.id === student.courseId);
     const section = sections.find(s => s.id === student.sectionId);
     return {
-      courseName: course?.name || 'Sin curso',
-      sectionName: section?.name || 'Sin sección'
+  courseName: course?.name || (translate('userManagementNoCourseAssigned') || 'Sin curso asignado'),
+  sectionName: section?.name || (translate('userManagementNoSectionAssigned') || 'Sin sección asignada')
     };
   };
 
@@ -899,7 +982,7 @@ export default function UserManagement() {
                             </Badge>
                             {!student.isActive && (
                               <Badge variant="destructive" className="text-xs">
-                                Inactivo
+                                {translate('statusInactive') || 'Inactivo'}
                               </Badge>
                             )}
                           </div>
@@ -912,6 +995,7 @@ export default function UserManagement() {
                         size="sm"
                         variant="ghost"
                         onClick={() => openEditDialog(student)}
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                       >
                         <Edit2 className="w-4 h-4" />
                       </Button>
@@ -919,7 +1003,7 @@ export default function UserManagement() {
                         size="sm"
                         variant="ghost"
                         onClick={() => handleDeleteUser(student)}
-                        className="text-red-600 hover:text-red-700"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
@@ -972,20 +1056,20 @@ export default function UserManagement() {
                             {getRoleIcon('teacher')}
                             {translate('userManagementTeacher') || 'Profesor'}
                           </Badge>
-                          {teacherInfo.hasAssignments ? (
+              {teacherInfo.hasAssignments ? (
                             <Badge variant="default" className="text-xs bg-green-500 hover:bg-green-600">
-                              <CheckCircle className="w-3 h-3 mr-1" />
-                              Asignado
+                <CheckCircle className="w-3 h-3 mr-1" />
+                {translate('statusAssigned') || 'Asignado'}
                             </Badge>
                           ) : (
                             <Badge variant="secondary" className="text-xs bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200">
-                              <AlertTriangle className="w-3 h-3 mr-1" />
-                              No asignado
+                <AlertTriangle className="w-3 h-3 mr-1" />
+                {translate('statusUnassigned') || 'No asignado'}
                             </Badge>
                           )}
                           {!teacher.isActive && (
                             <Badge variant="destructive" className="text-xs">
-                              Inactivo
+                              {translate('statusInactive') || 'Inactivo'}
                             </Badge>
                           )}
                         </div>
@@ -1026,9 +1110,9 @@ export default function UserManagement() {
                         )}
                         
                         {/* Subject badges */}
-                        {teacherInfo.subjects.length > 0 && (
+            {teacherInfo.subjects.length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-2">
-                            <span className="text-xs text-muted-foreground mr-1">Capacitado en:</span>
+              <span className="text-xs text-muted-foreground mr-1">{translate('userManagementTrainedIn') || 'Capacitado en:'}</span>
                             {teacherInfo.subjects.map(subjectName => {
                               const subjectColor = getAllAvailableSubjects()
                                 .find(s => s.name === subjectName);
@@ -1057,6 +1141,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => openEditDialog(teacher)}
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                     >
                       <Edit2 className="w-4 h-4" />
                     </Button>
@@ -1064,7 +1149,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => handleDeleteUser(teacher)}
-                      className="text-red-600 hover:text-red-700"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -1132,6 +1217,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => openEditDialog(admin)}
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                     >
                       <Edit2 className="w-4 h-4" />
                     </Button>
@@ -1139,7 +1225,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => handleDeleteUser(admin)}
-                      className="text-red-600 hover:text-red-700"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>

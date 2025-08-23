@@ -518,6 +518,7 @@ export default function CoursesAndSections() {
             onClick={handleCreateStandardCourses}
             disabled={isLoading}
             variant="outline"
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
           >
             <GraduationCap className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -530,6 +531,7 @@ export default function CoursesAndSections() {
             onClick={handleForceCreateSections}
             disabled={isLoading}
             variant="outline"
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
           >
             <Building className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -542,6 +544,7 @@ export default function CoursesAndSections() {
             onClick={handleRecalculateCounters}
             disabled={isLoading}
             variant="outline"
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
           >
             <Users className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -558,6 +561,7 @@ export default function CoursesAndSections() {
                   setCourseForm({ name: '', level: 'basica', description: '' });
                 }}
                 variant="outline"
+                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
               >
                 <Plus className="w-4 h-4 mr-2" />
                 {translate('coursesNewCourse') || 'Nuevo Curso'}
@@ -638,7 +642,11 @@ export default function CoursesAndSections() {
 
           <Dialog open={showSectionDialog} onOpenChange={setShowSectionDialog}>
             <DialogTrigger asChild>
-              <Button variant="outline" disabled={courses.length === 0}>
+              <Button
+                variant="outline"
+                disabled={courses.length === 0}
+                className={courses.length === 0 ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
+              >
                 <Plus className="w-4 h-4 mr-2" />
                 {translate('coursesNewSection') || 'Nueva Sección'}
               </Button>
@@ -668,44 +676,21 @@ export default function CoursesAndSections() {
                 </div>
 
                 <div>
-                  <Label htmlFor="sectionName">{translate('coursesSectionName') || 'Nombre de la Sección'} *</Label>
+                  <Label htmlFor="sectionName">{translate('coursesSectionName') || 'Nombre de Sección'} *</Label>
                   <Input
                     id="sectionName"
                     value={sectionForm.name}
                     onChange={(e) => setSectionForm(prev => ({ ...prev, name: e.target.value }))}
-                    placeholder={translate('coursesSectionNamePlaceholder') || "Ej: Sección A"}
-                  />
-                </div>
-
-                <div>
-                  <Label htmlFor="maxStudents">{translate('coursesMaxStudents') || 'Máximo de Estudiantes'}</Label>
-                  <Input
-                    id="maxStudents"
-                    type="number"
-                    min="1"
-                    max="50"
-                    value={sectionForm.maxStudents}
-                    onChange={(e) => setSectionForm(prev => ({ 
-                      ...prev, 
-                      maxStudents: parseInt(e.target.value) || 30 
-                    }))}
+                    placeholder={translate('coursesSectionNamePlaceholder') || "Ej: A o B"}
                   />
                 </div>
 
                 <div className="flex gap-2 pt-4">
-                  <Button
-                    onClick={handleCreateSection}
-                    disabled={isLoading}
-                    className="flex-1"
-                  >
+                  <Button onClick={handleCreateSection} disabled={isLoading} className="flex-1">
                     <Save className="w-4 h-4 mr-2" />
                     {translate('coursesCreateSection') || 'Crear Sección'}
                   </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => setShowSectionDialog(false)}
-                    disabled={isLoading}
-                  >
+                  <Button variant="outline" onClick={() => setShowSectionDialog(false)} disabled={isLoading}>
                     <X className="w-4 h-4" />
                   </Button>
                 </div>
@@ -757,6 +742,7 @@ export default function CoursesAndSections() {
                       <Button
                         size="sm"
                         variant="ghost"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                         onClick={() => {
                           setEditingCourse(course);
                           setCourseForm({
@@ -773,7 +759,7 @@ export default function CoursesAndSections() {
                         size="sm"
                         variant="ghost"
                         onClick={() => handleDeleteCourse(course.id)}
-                        className="text-red-600 hover:text-red-700"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
