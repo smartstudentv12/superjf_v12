@@ -50,6 +50,12 @@ export default function Configuration() {
   grading: undefined
   });
   const [isLoading, setIsLoading] = useState(false);
+  // Año seleccionado (compartido con otras pestañas admin)
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('admin-selected-year') || '')
+    return Number.isFinite(saved) && saved > 0 ? saved : new Date().getFullYear();
+  });
+  const [availableYears, setAvailableYears] = useState<number[]>(() => LocalStorageManager.listYears());
   const [showResetDialog, setShowResetDialog] = useState(false);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showCreateUserDialog, setShowCreateUserDialog] = useState(false);
@@ -93,10 +99,16 @@ export default function Configuration() {
   const [availableSections, setAvailableSections] = useState<any[]>([]);
   const [availableSubjects, setAvailableSubjects] = useState<any[]>([]);
 
-  // Load configuration on component mount
+  // Load configuration on component mount and when selectedYear changes
   useEffect(() => {
     loadConfiguration();
-  }, []);
+  }, [selectedYear]);
+
+  // Persistir y propagar cambios de año
+  useEffect(() => {
+    try { localStorage.setItem('admin-selected-year', String(selectedYear)); } catch {}
+    setAvailableYears(LocalStorageManager.listYears());
+  }, [selectedYear]);
 
   // ✅ NUEVO: Cargar scripts de corrección dinámica automáticamente
   useEffect(() => {
@@ -242,10 +254,10 @@ export default function Configuration() {
         setConfig(prev => ({ ...prev, grading: { ...g } } as any));
       } catch {}
       
-      // Load available options for form dropdowns
-      const courses = LocalStorageManager.getCourses();
-      const sections = LocalStorageManager.getSections();
-      const subjects = LocalStorageManager.getSubjects();
+  // Load available options for form dropdowns (per year)
+  const courses = LocalStorageManager.getCoursesForYear(selectedYear);
+  const sections = LocalStorageManager.getSectionsForYear(selectedYear);
+  const subjects = LocalStorageManager.getSubjectsForYear(selectedYear);
       
       // Get subjects with colors from the subjects-colors library
       const subjectsWithColors = getAllAvailableSubjects();
@@ -264,12 +276,12 @@ export default function Configuration() {
       LocalStorageManager.setConfig(config);
       
       // Update section max capacity in all existing sections
-  const sections = LocalStorageManager.getSections();
+  const sections = LocalStorageManager.getSectionsForYear(selectedYear);
   const updatedSections = sections.map((section: any) => ({
         ...section,
         maxStudents: config.maxStudentsPerSection
       }));
-      LocalStorageManager.setSections(updatedSections);
+      LocalStorageManager.setSectionsForYear(selectedYear, updatedSections);
 
       // Notificar guardado exitoso
       toast({
@@ -290,17 +302,38 @@ export default function Configuration() {
 
   const getSystemStatistics = () => {
     try {
-  const students = LocalStorageManager.getStudents();
-      const teachers = LocalStorageManager.getTeachers();
-      const courses = LocalStorageManager.getCourses();
-      const sections = LocalStorageManager.getSections();
-      const subjects = LocalStorageManager.getSubjects();
-      const assignments = LocalStorageManager.getAssignments();
+  const students = LocalStorageManager.getStudentsForYear(selectedYear);
+      const teachers = LocalStorageManager.getTeachersForYear(selectedYear);
+      const courses = LocalStorageManager.getCoursesForYear(selectedYear);
+      const sections = LocalStorageManager.getSectionsForYear(selectedYear);
+  const subjects = LocalStorageManager.getSubjectsForYear(selectedYear);
+  const studentAssignments = LocalStorageManager.getStudentAssignmentsForYear(selectedYear);
       
       // Obtener datos adicionales
-      const administrators = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
-      const teacherAssignments = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
+  const administrators = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
       
+      // Conteo de asignaturas únicas por año (por nombre)
+      const uniqueSubjectsCount = (() => {
+        try {
+          const names = new Set<string>();
+          (subjects || []).forEach((s: any) => {
+            const n = String(s?.name || '').trim().toLowerCase();
+            if (n) names.add(n);
+          });
+          // Fallback: si no hay catálogo por año, inferir de asignaciones de profesores
+          if (names.size === 0) {
+            const tas = LocalStorageManager.getTeacherAssignmentsForYear(selectedYear) || [];
+            (tas || []).forEach((a: any) => {
+              const n = String(a?.subjectName || '').trim().toLowerCase();
+              if (n) names.add(n);
+            });
+          }
+          return names.size;
+        } catch {
+          return Array.isArray(subjects) ? subjects.length : 0;
+        }
+      })();
+
       return {
         totalUsers: students.length + teachers.length + administrators.length,
         students: students.length,
@@ -308,9 +341,11 @@ export default function Configuration() {
         administrators: administrators.length,
         courses: courses.length,
         sections: sections.length,
-        subjects: subjects.length,
-        assignments: assignments.filter((a: any) => a.isActive).length,
-        teacherAssignments: teacherAssignments.length,
+        subjects: uniqueSubjectsCount,
+        // Asignaciones: mostrar cantidad de asignaciones creadas en la pestaña "Asignaciones"
+        // que corresponden a asignaciones de profesores (profesor-sección-asignatura)
+        assignments: (LocalStorageManager.getTeacherAssignmentsForYear(selectedYear) || []).length,
+        teacherAssignments: (LocalStorageManager.getTeacherAssignmentsForYear(selectedYear) || []).length,
         assignedStudents: students.filter((s: any) => s.courseId && s.sectionId).length,
         assignedTeachers: teachers.filter((t: any) => t.assignedSections && t.assignedSections.length > 0).length
       };
@@ -425,7 +460,9 @@ export default function Configuration() {
     try {
       const all = JSON.parse(localStorage.getItem('smart-student-communications') || '[]');
       if (!Array.isArray(all)) return [] as any[];
-      const teachers = LocalStorageManager.getTeachers() || [];
+  const savedYear = Number(localStorage.getItem('admin-selected-year') || '');
+  const y = Number.isFinite(savedYear) && savedYear > 0 ? savedYear : new Date().getFullYear();
+  const teachers = LocalStorageManager.getTeachersForYear(y) || [];
       const teacherIds = new Set((teachers || []).map((t: any) => t.id));
       const teacherUsernames = new Set((teachers || []).map((t: any) => t.username));
       const isTeacherSender = (c: any) => (
@@ -512,13 +549,30 @@ export default function Configuration() {
   let semesters: any = null;
   try { semesters = JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'); } catch { semesters = null; }
 
+  const years = LocalStorageManager.listYears();
+  const perYear: Record<string, any> = {};
+  years.forEach(y => {
+    perYear[y] = {
+      courses: LocalStorageManager.getCoursesForYear(y),
+      sections: LocalStorageManager.getSectionsForYear(y),
+      subjects: LocalStorageManager.getSubjectsForYear(y),
+      students: LocalStorageManager.getStudentsForYear(y),
+      teachers: LocalStorageManager.getTeachersForYear(y),
+      teacherAssignments: LocalStorageManager.getTeacherAssignmentsForYear(y),
+      studentAssignments: LocalStorageManager.getStudentAssignmentsForYear(y)
+    };
+  });
+
   const data = {
-        courses: LocalStorageManager.getCourses(),
-        sections: LocalStorageManager.getSections(),
-        subjects: LocalStorageManager.getSubjects(),
-        students: LocalStorageManager.getStudents(),
-        teachers: LocalStorageManager.getTeachers(),
-        assignments: LocalStorageManager.getAssignments(),
+        // Legacy flat (último año seleccionado) para compatibilidad
+        courses: LocalStorageManager.getCoursesForYear(selectedYear),
+        sections: LocalStorageManager.getSectionsForYear(selectedYear),
+        subjects: LocalStorageManager.getSubjectsForYear(selectedYear),
+        students: LocalStorageManager.getStudentsForYear(selectedYear),
+        teachers: LocalStorageManager.getTeachersForYear(selectedYear),
+        assignments: LocalStorageManager.getStudentAssignmentsForYear(selectedYear),
+        // Year-aware completo
+        perYear,
         config: LocalStorageManager.getConfig(),
         // Agregar usuarios administradores
         administrators: JSON.parse(localStorage.getItem('smart-student-administrators') || '[]'),
@@ -632,13 +686,32 @@ export default function Configuration() {
       };
       localStorage.setItem('smart-student-backup-importacion', JSON.stringify(respaldoSeguridad));
 
-      // 3) Importar colecciones base
-      LocalStorageManager.setCourses(importedData.courses || []);
-      LocalStorageManager.setSections(importedData.sections || []);
-      LocalStorageManager.setSubjects(importedData.subjects || []);
-      LocalStorageManager.setStudents(importedData.students || []);
-      LocalStorageManager.setTeachers(importedData.teachers || []);
-      LocalStorageManager.setAssignments(importedData.assignments || []);
+      // 3) Importar colecciones base (legacy) al año seleccionado
+      if (Array.isArray(importedData.courses)) LocalStorageManager.setCoursesForYear(selectedYear, importedData.courses || []);
+      if (Array.isArray(importedData.sections)) LocalStorageManager.setSectionsForYear(selectedYear, importedData.sections || []);
+      if (Array.isArray(importedData.subjects)) LocalStorageManager.setSubjectsForYear(selectedYear, importedData.subjects || []);
+      if (Array.isArray(importedData.students)) LocalStorageManager.setStudentsForYear(selectedYear, importedData.students || []);
+      if (Array.isArray(importedData.teachers)) LocalStorageManager.setTeachersForYear(selectedYear, importedData.teachers || []);
+      if (Array.isArray(importedData.assignments)) LocalStorageManager.setStudentAssignmentsForYear(selectedYear, importedData.assignments || []);
+
+      // 3b) Year-aware: perYear
+      if (importedData.perYear && typeof importedData.perYear === 'object') {
+        try {
+          Object.entries(importedData.perYear as Record<string, any>).forEach(([yearStr, payload]) => {
+            const y = Number(yearStr);
+            if (!Number.isFinite(y)) return;
+            if (Array.isArray(payload.courses)) LocalStorageManager.setCoursesForYear(y, payload.courses);
+            if (Array.isArray(payload.sections)) LocalStorageManager.setSectionsForYear(y, payload.sections);
+            if (Array.isArray(payload.subjects)) LocalStorageManager.setSubjectsForYear(y, payload.subjects);
+            if (Array.isArray(payload.students)) LocalStorageManager.setStudentsForYear(y, payload.students);
+            if (Array.isArray(payload.teachers)) LocalStorageManager.setTeachersForYear(y, payload.teachers);
+            if (Array.isArray(payload.teacherAssignments)) LocalStorageManager.setTeacherAssignmentsForYear(y, payload.teacherAssignments);
+            if (Array.isArray(payload.studentAssignments)) LocalStorageManager.setStudentAssignmentsForYear(y, payload.studentAssignments);
+          });
+        } catch (e) {
+          console.warn('No se pudo restaurar perYear:', e);
+        }
+      }
 
       // Config
       if (importedData.config) {
@@ -685,12 +758,12 @@ export default function Configuration() {
         localStorage.setItem('smart-student-administrators', JSON.stringify(importedData.administrators));
       }
       if (importedData.teacherAssignments) {
-        localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(importedData.teacherAssignments));
+        LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, importedData.teacherAssignments);
       }
 
       // Asignaciones de estudiantes
       if (importedData.studentAssignments) {
-        localStorage.setItem('smart-student-student-assignments', JSON.stringify(importedData.studentAssignments));
+        LocalStorageManager.setStudentAssignmentsForYear(selectedYear, importedData.studentAssignments);
       }
 
       // Colecciones adicionales
@@ -1047,9 +1120,9 @@ export default function Configuration() {
         return key ? String(obj[key]).trim() : '';
       };
 
-      const courses: any[] = LocalStorageManager.getCourses();
-      const sections: any[] = LocalStorageManager.getSections();
-      const teachers: any[] = LocalStorageManager.getTeachers();
+  const courses: any[] = LocalStorageManager.getCoursesForYear(selectedYear);
+  const sections: any[] = LocalStorageManager.getSectionsForYear(selectedYear);
+  const teachers: any[] = LocalStorageManager.getTeachersForYear(selectedYear);
       const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
 
       const tasks: any[] = JSON.parse(localStorage.getItem('smart-student-tasks') || '[]');
@@ -1257,9 +1330,9 @@ export default function Configuration() {
         return key ? String(obj[key]).trim() : '';
       };
 
-      const courses: any[] = LocalStorageManager.getCourses();
-      const sections: any[] = LocalStorageManager.getSections();
-      const students: any[] = LocalStorageManager.getStudents();
+  const courses: any[] = LocalStorageManager.getCoursesForYear(selectedYear);
+  const sections: any[] = LocalStorageManager.getSectionsForYear(selectedYear);
+  const students: any[] = LocalStorageManager.getStudentsForYear(selectedYear);
       const attendance: any[] = JSON.parse(localStorage.getItem('smart-student-attendance') || '[]');
 
       const studentByUsername = new Map(students.map((s: any) => [String(s.username || '').toLowerCase(), s]));
@@ -1365,11 +1438,11 @@ export default function Configuration() {
         return key ? String(obj[key]).trim() : '';
       };
 
-      const courses: any[] = LocalStorageManager.getCourses();
-      const sections: any[] = LocalStorageManager.getSections();
-      const teachers: any[] = LocalStorageManager.getTeachers();
+  const courses: any[] = LocalStorageManager.getCoursesForYear(selectedYear);
+  const sections: any[] = LocalStorageManager.getSectionsForYear(selectedYear);
+  const teachers: any[] = LocalStorageManager.getTeachersForYear(selectedYear);
       const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
-      const teacherAssignments: any[] = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
+  const teacherAssignments: any[] = LocalStorageManager.getTeacherAssignmentsForYear(selectedYear);
 
       const availableSubjectsAll = getAllAvailableSubjects();
       const abbrToName = new Map<string, string>();
@@ -1503,13 +1576,12 @@ export default function Configuration() {
 
       if (assignmentsToAdd.length > 0) {
         const nextAssignments = [...teacherAssignments, ...assignmentsToAdd];
-        localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(nextAssignments));
+        LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, nextAssignments);
       }
 
       if (updatedTeachers > 0) {
-        const newTeachers = teachers.map((t: any) => t.id === teachers.find((x:any)=> x.id===t.id)?.id ? t : t);
         // t ya fue mutado arriba; persistimos arreglo actualizado
-        LocalStorageManager.setTeachers(teachers);
+        LocalStorageManager.setTeachersForYear(selectedYear, teachers);
       }
 
       // Eventos para refrescar UI
@@ -1567,11 +1639,11 @@ export default function Configuration() {
       };
 
       // Cargar datos actuales
-  const courses: any[] = LocalStorageManager.getCourses();
-  const sections: any[] = LocalStorageManager.getSections();
-  const students: any[] = LocalStorageManager.getStudents();
-  const teachers: any[] = LocalStorageManager.getTeachers();
-  const teacherAssignments: any[] = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
+  const courses: any[] = LocalStorageManager.getCoursesForYear(selectedYear);
+  const sections: any[] = LocalStorageManager.getSectionsForYear(selectedYear);
+  const students: any[] = LocalStorageManager.getStudentsForYear(selectedYear);
+  const teachers: any[] = LocalStorageManager.getTeachersForYear(selectedYear);
+  const teacherAssignments: any[] = LocalStorageManager.getTeacherAssignmentsForYear(selectedYear);
       const admins: any[] = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
       const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
 
@@ -1831,8 +1903,8 @@ export default function Configuration() {
       }
 
       // Persistir cambios
-      LocalStorageManager.setStudents(students);
-      LocalStorageManager.setTeachers(teachers);
+  LocalStorageManager.setStudentsForYear(selectedYear, students);
+  LocalStorageManager.setTeachersForYear(selectedYear, teachers);
       localStorage.setItem('smart-student-administrators', JSON.stringify(admins));
       // Deduplicar usuarios por RUT o username/email + rol para evitar múltiples entradas por filas repetidas
       const dedupMap = new Map<string, any>();
@@ -1844,29 +1916,29 @@ export default function Configuration() {
         if (!dedupMap.has(key)) dedupMap.set(key, u);
       }
       const uniqueUsers = Array.from(dedupMap.values());
-      localStorage.setItem('smart-student-users', JSON.stringify(uniqueUsers));
-  localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(teacherAssignments));
+    localStorage.setItem('smart-student-users', JSON.stringify(uniqueUsers));
+  LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, teacherAssignments);
   try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel-initial' } })); } catch {}
 
       // Auto: crear cursos/Secciones estándar si faltan y recalcular contadores
       try {
         // 1) Crear cursos estándar si no existen
-        const coursesBefore = LocalStorageManager.getCourses();
-        const createCoursesRes = EducationAutomation.createStandardCourses?.(translate);
-        const coursesAfter = LocalStorageManager.getCourses();
+  const coursesBefore = LocalStorageManager.getCoursesForYear(selectedYear);
+  const createCoursesRes = EducationAutomation.createStandardCourses?.(translate, selectedYear);
+  const coursesAfter = LocalStorageManager.getCoursesForYear(selectedYear);
 
         // 2) Crear secciones A/B para todos los cursos (modo forzado asegura cobertura total)
-        const createSectionsRes = EducationAutomation.forceCreateSectionsForAllCourses?.(translate);
+  const createSectionsRes = EducationAutomation.forceCreateSectionsForAllCourses?.(translate, selectedYear);
 
         // 3) Recalcular contadores de estudiantes por sección
-        const recalcRes = EducationAutomation.recalculateSectionCounts?.(translate);
+  const recalcRes = EducationAutomation.recalculateSectionCounts?.(translate, selectedYear);
 
         console.log('[BULK IMPORT][AUTO] createCourses:', createCoursesRes, 'createSections:', createSectionsRes, 'recalc:', recalcRes);
 
         // Resolver asignaciones pendientes ahora que podrían existir cursos/secciones
         if (pendingTeacherAssignments.length > 0) {
-          const coursesNow: any[] = LocalStorageManager.getCourses();
-          const sectionsNow: any[] = LocalStorageManager.getSections();
+          const coursesNow: any[] = LocalStorageManager.getCoursesForYear(selectedYear);
+          const sectionsNow: any[] = LocalStorageManager.getSectionsForYear(selectedYear);
 
           for (const pending of pendingTeacherAssignments) {
             const t = teachers.find((x: any) =>
@@ -1902,8 +1974,8 @@ export default function Configuration() {
           }
 
           // Persistir asignaciones y profesores actualizados tras resolver pendientes
-          LocalStorageManager.setTeachers(teachers);
-          localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(teacherAssignments));
+          LocalStorageManager.setTeachersForYear(selectedYear, teachers);
+          LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, teacherAssignments);
           try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel-pending-resolved' } })); } catch {}
         }
 
@@ -2112,6 +2184,20 @@ export default function Configuration() {
         console.warn('No se pudieron limpiar las configuraciones del calendario admin:', e);
       }
 
+      // ✅ NUEVO: Eliminar colecciones por año (YYYY) para cursos, secciones, materias, usuarios y asignaciones
+      try {
+        const yearKeysPattern = /^(smart-student-(?:courses|sections|subjects|students|teachers|teacher-assignments|student-assignments))-\d{4}$/;
+        const toRemoveYear: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (yearKeysPattern.test(k)) toRemoveYear.push(k);
+        }
+        toRemoveYear.forEach(k => localStorage.removeItem(k));
+      } catch (e) {
+        console.warn('No se pudieron limpiar las claves por año:', e);
+      }
+
       toast({
         title: translate('systemReset') || 'System reset',
         description: translate('configDataDeletedDescription') || 'Todos los datos han sido eliminados',
@@ -2147,8 +2233,8 @@ export default function Configuration() {
   const regeneratePasswords = async () => {
     setIsLoading(true);
     try {
-      const students = LocalStorageManager.getStudents();
-      const teachers = LocalStorageManager.getTeachers();
+  const students = LocalStorageManager.getStudentsForYear(selectedYear);
+  const teachers = LocalStorageManager.getTeachersForYear(selectedYear);
       
       let updatedCount = 0;
 
@@ -2282,9 +2368,9 @@ export default function Configuration() {
           sectionId: createUserFormData.section
         };
 
-        const students = LocalStorageManager.getStudents();
-        const updatedStudents = [...students, newStudent];
-        LocalStorageManager.setStudents(updatedStudents);
+  const students = LocalStorageManager.getStudentsForYear(selectedYear);
+  const updatedStudents = [...students, newStudent];
+  LocalStorageManager.setStudentsForYear(selectedYear, updatedStudents);
 
       } else if (createUserFormData.role === 'teacher') {
         const newTeacher = {
@@ -2295,9 +2381,9 @@ export default function Configuration() {
           selectedSubjects: createUserFormData.selectedSubjects
         };
 
-        const teachers = LocalStorageManager.getTeachers();
-        const updatedTeachers = [...teachers, newTeacher];
-        LocalStorageManager.setTeachers(updatedTeachers);
+  const teachers = LocalStorageManager.getTeachersForYear(selectedYear);
+  const updatedTeachers = [...teachers, newTeacher];
+  LocalStorageManager.setTeachersForYear(selectedYear, updatedTeachers);
 
       } else if (createUserFormData.role === 'admin') {
         const newAdmin = {
@@ -2323,7 +2409,7 @@ export default function Configuration() {
       let additionalData: any = {};
       
       if (createUserFormData.role === 'student' && createUserFormData.courseId) {
-        const course = LocalStorageManager.getCourses().find((c: any) => c.id === createUserFormData.courseId);
+  const course = LocalStorageManager.getCoursesForYear(selectedYear).find((c: any) => c.id === createUserFormData.courseId);
         courseNames = course ? [course.name] : ['4to Básico'];
         // Agregar datos específicos para estudiantes
         additionalData.assignedTeachers = {
@@ -2345,7 +2431,7 @@ export default function Configuration() {
         // Para profesores, asignar cursos básicos por defecto
         courseNames = ['4to Básico'];
         additionalData.teachingAssignments = createUserFormData.selectedSubjects.map((subjectId: string) => {
-          const subject = LocalStorageManager.getSubjects().find((s: any) => s.id === subjectId);
+          const subject = LocalStorageManager.getSubjectsForYear(selectedYear).find((s: any) => s.id === subjectId);
           return {
             teacherUsername: username,
             teacherName: createUserFormData.name.trim(),
@@ -2498,6 +2584,35 @@ export default function Configuration() {
             {translate('configSystemSubtitle') || 'Administra la configuración y mantén el sistema'}
           </p>
         </div>
+        {/* Año */}
+        <div className="flex items-center gap-2">
+          <Label className="text-xs opacity-80">{translate('calendarYear') || 'Año'}</Label>
+          <Select value={String(selectedYear)} onValueChange={(v) => setSelectedYear(Number(v))}>
+            <SelectTrigger className="w-[110px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {availableYears.map(y => (
+                <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            variant="outline"
+            className="border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-600 dark:text-amber-300 dark:hover:bg-amber-900/40"
+            onClick={() => {
+              const input = prompt('Nuevo año (YYYY):', String(new Date().getFullYear()));
+              const target = Number(input);
+              if (!Number.isFinite(target) || String(target).length !== 4) return;
+              const clone = confirm('¿Copiar cursos/secciones/asignaturas desde el año actual?');
+              LocalStorageManager.bootstrapYear(target, clone ? selectedYear : undefined);
+              setAvailableYears(LocalStorageManager.listYears());
+              setSelectedYear(target);
+            }}
+          >
+            Nuevo Año
+          </Button>
+        </div>
       </div>
 
       {/* System Statistics */}
@@ -2512,7 +2627,7 @@ export default function Configuration() {
           <CardContent>
             <div className="text-2xl font-bold">{stats.totalUsers}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {stats.students} {translate('configStudentsTeachersText')?.replace('{{teachers}}', stats.teachers) || `estudiantes, ${stats.teachers} profesores`}
+              {stats.students} {translate('configStudentsTeachersText')?.replace('{{teachers}}', String(stats.teachers)) || `estudiantes, ${stats.teachers} profesores`}
             </div>
           </CardContent>
         </Card>
@@ -2527,7 +2642,7 @@ export default function Configuration() {
           <CardContent>
             <div className="text-2xl font-bold">{stats.courses}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {translate('configSectionsSubjectsText')?.replace('{{sections}}', stats.sections).replace('{{subjects}}', stats.subjects) || `${stats.sections} secciones, ${stats.subjects} asignaturas`}
+              {translate('configSectionsSubjectsText')?.replace('{{sections}}', String(stats.sections)).replace('{{subjects}}', String(stats.subjects)) || `${stats.sections} secciones, ${stats.subjects} asignaturas`}
             </div>
           </CardContent>
         </Card>
@@ -2542,7 +2657,7 @@ export default function Configuration() {
           <CardContent>
             <div className="text-2xl font-bold">{stats.assignments}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {translate('configAssignedText')?.replace('{{students}}', stats.assignedStudents).replace('{{teachers}}', stats.assignedTeachers) || `${stats.assignedStudents} est. asignados, ${stats.assignedTeachers} prof. asignados`}
+              {translate('configAssignedText')?.replace('{{students}}', String(stats.assignedStudents)).replace('{{teachers}}', String(stats.assignedTeachers)) || `${stats.assignedStudents} est. asignados, ${stats.assignedTeachers} prof. asignados`}
             </div>
           </CardContent>
         </Card>
@@ -2867,6 +2982,47 @@ export default function Configuration() {
               >
                 <RefreshCw className="w-4 h-4 mr-2" />
                 {translate('configAutoFixButton') || 'Fix'}
+              </Button>
+            </div>
+
+            {/* ✅ NUEVO: Reasignar Estudiantes por año */}
+            <div className="p-4 border border-blue-200 rounded-lg">
+              <h4 className="font-medium mb-2 flex items-center text-blue-600">
+                <GraduationCap className="w-4 h-4 mr-2" />
+                {translate('configReassignStudentsTitle') || 'Reasignar Estudiantes'}
+              </h4>
+              <p className="text-sm text-muted-foreground mb-3">
+                {translate('configReassignStudentsDesc') || 'Vincula estudiantes a cursos y secciones existentes para el año seleccionado, usando curso activo y letra cuando sea posible.'}
+              </p>
+              <Button
+                onClick={() => {
+                  try {
+                    const res = EducationAutomation.reassignStudentsToExistingSections?.(selectedYear);
+                    const reassigned = Number(res?.reassigned || 0);
+                    toast({
+                      title: translate('configReassignStudentsSuccess') || 'Reasignación completada',
+                      description: `${reassigned} ${translate('configReassignedCount') || 'estudiantes reasignados'} (${selectedYear})`,
+                      variant: 'default'
+                    });
+                    try {
+                      window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'reassign-students', year: selectedYear, reassigned } }));
+                      window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'reassign-students', year: selectedYear, reassigned } }));
+                      window.dispatchEvent(new CustomEvent('sectionsChanged', { detail: { source: 'reassign-students', year: selectedYear } }));
+                    } catch {}
+                  } catch (e) {
+                    console.error('[REASSIGN STUDENTS] Error:', e);
+                    toast({
+                      title: translate('configReassignStudentsError') || 'Error al reasignar',
+                      description: translate('configReassignStudentsErrorDesc') || 'No se pudo completar la reasignación de estudiantes',
+                      variant: 'destructive'
+                    });
+                  }
+                }}
+                variant="outline"
+                className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
+              >
+                <GraduationCap className="w-4 h-4 mr-2" />
+                {translate('configReassignStudentsButton') || 'Reasignar ahora'}
               </Button>
             </div>
             {/* Cierre primera fila */}
@@ -3262,7 +3418,8 @@ export default function Configuration() {
         availableCourses={availableCourses}
         availableSections={availableSections}
         availableSubjects={availableSubjects}
-        refreshUsers={refreshUsers}
+  refreshUsers={refreshUsers}
+  selectedYear={selectedYear}
       />
     </div>
   );
@@ -3281,7 +3438,8 @@ function UserManagementSection({
   availableCourses,
   availableSections,
   availableSubjects,
-  refreshUsers
+  refreshUsers,
+  selectedYear
 }: {
   showCreateUserDialog: boolean;
   setShowCreateUserDialog: (value: boolean) => void;
@@ -3295,6 +3453,7 @@ function UserManagementSection({
   availableSections: any[];
   availableSubjects: any[];
   refreshUsers: number;
+  selectedYear: number;
 }) {
   const { toast } = useToast();
   const { translate } = useLanguage();
@@ -3309,7 +3468,18 @@ function UserManagementSection({
 
   useEffect(() => {
     loadAllUsers();
-  }, [refreshUsers]);
+  }, [refreshUsers, selectedYear]);
+
+  // Mantener sincronizado con eventos globales de cambios de usuarios
+  useEffect(() => {
+    const handler = () => loadAllUsers();
+    try {
+      window.addEventListener('usersUpdated', handler as any);
+    } catch {}
+    return () => {
+      try { window.removeEventListener('usersUpdated', handler as any); } catch {}
+    };
+  }, [selectedYear]);
 
   useEffect(() => {
     filterUsers();
@@ -3317,32 +3487,41 @@ function UserManagementSection({
 
   const loadAllUsers = () => {
     try {
-      const students = LocalStorageManager.getStudents();
-      const teachers = LocalStorageManager.getTeachers();
-      const mainUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
-      
-      // Create a comprehensive user list
-      const userMap = new Map();
+  const students = LocalStorageManager.getStudentsForYear(selectedYear);
+  const teachers = LocalStorageManager.getTeachersForYear(selectedYear);
+  const mainUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const adminsStorage = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
 
-      // Add admins from main users (those not in students or teachers)
-  mainUsers.forEach((user: any) => {
-    if (user && user.username && !students.find((s: any) => s.username === user.username) && 
-      !teachers.find((t: any) => t.username === user.username)) {
-          userMap.set(user.username, {
-            id: user.id || crypto.randomUUID(),
-            username: user.username || 'Sin usuario',
-            name: user.name || 'Sin nombre',
-            email: user.email || '',
-            role: user.role || 'admin',
-            type: 'admin',
-            password: user.password || 'N/A',
-            createdAt: user.createdAt || new Date(),
-            isActive: user.isActive !== undefined ? user.isActive : true
-          });
+  // Consolidar administradores REALES únicamente: solo desde smart-student-administrators
+  const adminMap = new Map<string, any>();
+  for (const a of adminsStorage) {
+        if (!a) continue;
+        const uname = (a.username || '').toString();
+        if (!uname) continue;
+        const existing = adminMap.get(uname);
+        // Prefiere registro con más campos (password/displayName)
+        if (!existing || (a.password && !existing.password)) {
+          adminMap.set(uname, a);
         }
+      }
+
+      // Crear listado final iniciando con admins reales
+      const userMap = new Map<string, any>();
+      adminMap.forEach((admin, uname) => {
+        userMap.set(uname, {
+          id: admin.id || crypto.randomUUID(),
+          username: uname,
+          name: admin.displayName || admin.name || 'Administrador',
+          email: admin.email || '',
+          password: admin.password || 'N/A',
+          type: 'admin',
+          role: 'admin',
+          createdAt: admin.createdAt || new Date(),
+          isActive: admin.isActive !== undefined ? admin.isActive : true
+        });
       });
 
-      // Add students
+      // Agregar estudiantes DEL AÑO SELECCIONADO
     students.forEach((student: any) => {
         if (student && student.username) {
       const mainUser = mainUsers.find((u: any) => u && u.username === student.username);
@@ -3363,7 +3542,7 @@ function UserManagementSection({
         }
       });
 
-      // Add teachers
+      // Agregar profesores DEL AÑO SELECCIONADO
     teachers.forEach((teacher: any) => {
         if (teacher && teacher.username) {
       const mainUser = mainUsers.find((u: any) => u && u.username === teacher.username);
@@ -3437,13 +3616,13 @@ function UserManagementSection({
     try {
       // Remove from respective collections
       if (userToDelete.type === 'student') {
-        const students = LocalStorageManager.getStudents();
+  const students = LocalStorageManager.getStudentsForYear(selectedYear);
   const updatedStudents = students.filter((s: any) => s.id !== userToDelete.id);
-        LocalStorageManager.setStudents(updatedStudents);
+  LocalStorageManager.setStudentsForYear(selectedYear, updatedStudents);
       } else if (userToDelete.type === 'teacher') {
-        const teachers = LocalStorageManager.getTeachers();
+  const teachers = LocalStorageManager.getTeachersForYear(selectedYear);
   const updatedTeachers = teachers.filter((t: any) => t.id !== userToDelete.id);
-        LocalStorageManager.setTeachers(updatedTeachers);
+  LocalStorageManager.setTeachersForYear(selectedYear, updatedTeachers);
       }
 
       // Remove from main users
@@ -3677,6 +3856,7 @@ function UserManagementSection({
               onUserUpdated={loadAllUsers}
               getRoleColor={getRoleColor}
               getRoleIcon={getRoleIcon}
+              selectedYear={selectedYear}
             />
           </DialogContent>
         </Dialog>
@@ -3720,12 +3900,13 @@ function UserManagementSection({
 }
 
 // Edit User Form Component
-function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon }: { 
+function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon, selectedYear }: { 
   user: any; 
   onClose: () => void; 
   onUserUpdated: () => void; 
   getRoleColor: (role: string) => string;
   getRoleIcon: (role: string) => React.ReactElement | null;
+  selectedYear: number;
 }) {
   const { toast } = useToast();
   const { translate } = useLanguage();
@@ -3745,7 +3926,7 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
   // Load available subjects, courses, and sections
   const [availableSubjects] = useState(() => {
     try {
-      return LocalStorageManager.getSubjects();
+    return LocalStorageManager.getSubjectsForYear(selectedYear);
     } catch {
       return [];
     }
@@ -3753,7 +3934,7 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
   
   const [availableCourses] = useState(() => {
     try {
-      return LocalStorageManager.getCourses();
+    return LocalStorageManager.getCoursesForYear(selectedYear);
     } catch {
       return [];
     }
@@ -3761,7 +3942,7 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
   
   const [availableSections] = useState(() => {
     try {
-      return LocalStorageManager.getSections();
+    return LocalStorageManager.getSectionsForYear(selectedYear);
     } catch {
       return [];
     }
@@ -3822,7 +4003,7 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
     try {
       // Update user in respective collection
       if (user.type === 'student') {
-        const students = LocalStorageManager.getStudents();
+        const students = LocalStorageManager.getStudentsForYear(selectedYear);
   const updatedStudents = students.map((s: any) => 
           s.id === user.id 
             ? { 
@@ -3836,9 +4017,9 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
               }
             : s
         );
-        LocalStorageManager.setStudents(updatedStudents);
+        LocalStorageManager.setStudentsForYear(selectedYear, updatedStudents);
       } else if (user.type === 'teacher') {
-        const teachers = LocalStorageManager.getTeachers();
+        const teachers = LocalStorageManager.getTeachersForYear(selectedYear);
   const updatedTeachers = teachers.map((t: any) => 
           t.id === user.id 
             ? { 
@@ -3851,7 +4032,7 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
               }
             : t
         );
-        LocalStorageManager.setTeachers(updatedTeachers);
+        LocalStorageManager.setTeachersForYear(selectedYear, updatedTeachers);
       }
 
       // Update in main users if password changed

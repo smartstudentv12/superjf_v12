@@ -82,6 +82,9 @@ export default function UserManagement() {
   const [courses, setCourses] = useState<any[]>([]);
   const [sections, setSections] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  // Años disponibles y año seleccionado
+  const [availableYears, setAvailableYears] = useState<number[]>([]);
+  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   
   // Form states
   const [showUserDialog, setShowUserDialog] = useState(false);
@@ -109,17 +112,35 @@ export default function UserManagement() {
   // Form validation errors
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
-  // Load data on component mount
+  // Load data on component mount: inicializa años y datos
   useEffect(() => {
-    loadData();
+    try {
+      const years = LocalStorageManager.listYears();
+      setAvailableYears(years);
+      const initialYear = years[0] || new Date().getFullYear();
+      setSelectedYear(initialYear);
+      loadData(initialYear);
+    } catch (e) {
+      // fallback
+      loadData(new Date().getFullYear());
+    }
   }, []);
+
+  // Reload when year changes
+  useEffect(() => {
+    if (!selectedYear) return;
+    loadData(selectedYear);
+  }, [selectedYear]);
 
   // Listen for changes in teacher assignments to refresh data automatically
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === 'smart-student-teacher-assignments') {
-        // Recargar datos cuando cambien las asignaciones
-        loadData();
+      // Recargar datos cuando cambie algo del namespace smart-student del año seleccionado
+      if (!e.key) return;
+      const key = e.key;
+      const y = String(selectedYear);
+      if (key.startsWith('smart-student-') && (key.endsWith(`-${y}`) || !/-\d{4}$/.test(key))) {
+        loadData(selectedYear);
       }
     };
 
@@ -128,7 +149,7 @@ export default function UserManagement() {
 
     // También detectar cambios en el mismo tab usando un custom event
     const handleCustomStorageChange = () => {
-      loadData();
+      loadData(selectedYear);
     };
 
   window.addEventListener('teacherAssignmentsChanged', handleCustomStorageChange);
@@ -141,14 +162,15 @@ export default function UserManagement() {
   window.removeEventListener('studentAssignmentsChanged', handleCustomStorageChange);
   window.removeEventListener('usersUpdated', handleCustomStorageChange);
     };
-  }, []);
+  }, [selectedYear]);
 
-  const loadData = () => {
+  const loadData = (year?: number) => {
     try {
-      const studentsData = LocalStorageManager.getStudents();
-      const teachersData = LocalStorageManager.getTeachers();
-      const coursesData = LocalStorageManager.getCourses();
-      const sectionsData = LocalStorageManager.getSections();
+      const y = year ?? selectedYear;
+      const studentsData = LocalStorageManager.getStudentsForYear(y);
+      const teachersData = LocalStorageManager.getTeachersForYear(y);
+      const coursesData = LocalStorageManager.getCoursesForYear(y);
+      const sectionsData = LocalStorageManager.getSectionsForYear(y);
       
       // Load administrators from dedicated storage and main users array
       const adminsFromStorage = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
@@ -179,15 +201,15 @@ export default function UserManagement() {
         localStorage.setItem('smart-student-administrators', JSON.stringify(migratedAdmins));
       }
 
-      setStudents(studentsData);
-      setTeachers(teachersData);
+  setStudents(studentsData);
+  setTeachers(teachersData);
       setAdministrators(migratedAdmins);
-      setCourses(coursesData);
-      setSections(sectionsData);
+  setCourses(coursesData);
+  setSections(sectionsData);
 
       // Asegurar que las asignaciones de estudiantes existan y estén sincronizadas
       try {
-        ensureStudentAssignmentsConsistency(studentsData);
+        ensureStudentAssignmentsConsistency(studentsData, y);
       } catch (e) {
         console.warn('[UserManagement] No se pudo asegurar la consistencia de asignaciones:', e);
       }
@@ -202,8 +224,8 @@ export default function UserManagement() {
   };
 
   // Garantiza que exista un registro en smart-student-student-assignments por cada estudiante con courseId+sectionId
-  const ensureStudentAssignmentsConsistency = (studentsList: Student[]) => {
-    const existing: any[] = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
+  const ensureStudentAssignmentsConsistency = (studentsList: Student[], year: number) => {
+    const existing: any[] = LocalStorageManager.getStudentAssignmentsForYear(year);
     const keySet = new Set(existing.map(a => `${a.studentId}:${a.sectionId}`));
     const toAdd: any[] = [];
 
@@ -226,19 +248,19 @@ export default function UserManagement() {
 
     if (toAdd.length > 0) {
       const next = [...existing, ...toAdd];
-      localStorage.setItem('smart-student-student-assignments', JSON.stringify(next));
+      LocalStorageManager.setStudentAssignmentsForYear(year, next);
       // Recalcular contadores de secciones si la automatización está disponible
       try {
-        const result = EducationAutomation.recalculateSectionCounts?.(translate);
+        const result = EducationAutomation.recalculateSectionCounts?.(translate, year);
         if (result?.success) {
-          const updatedSections = LocalStorageManager.getSections();
+          const updatedSections = LocalStorageManager.getSectionsForYear(year);
           setSections(updatedSections);
         }
       } catch {}
 
       // Notificar a otros módulos para refrescar
       window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', {
-        detail: { action: 'auto-ensure', added: toAdd.length, timestamp: new Date().toISOString() }
+        detail: { action: 'auto-ensure', year, added: toAdd.length, timestamp: new Date().toISOString() }
       }));
     }
   };
@@ -410,7 +432,7 @@ export default function UserManagement() {
     };
 
     if (userForm.role === 'student') {
-      const newStudent: Student = {
+  const newStudent: Student = {
         ...baseUser,
         uniqueCode: EducationCodeGenerator.generateStudentCode(),
         role: 'student',
@@ -420,19 +442,19 @@ export default function UserManagement() {
 
       const updatedStudents = [...students, newStudent];
       setStudents(updatedStudents);
-      LocalStorageManager.setStudents(updatedStudents);
+  LocalStorageManager.setStudentsForYear(selectedYear, updatedStudents);
 
       // Disparar evento para notificar cambios en estudiantes
       window.dispatchEvent(new CustomEvent('studentAssignmentsChanged'));
 
       // Update section student count
-      const updatedSections = sections.map(s => 
+  const updatedSections = sections.map(s => 
         s.id === userForm.sectionId 
           ? { ...s, studentCount: s.studentCount + 1 }
           : s
       );
       setSections(updatedSections);
-      LocalStorageManager.setSections(updatedSections);
+  LocalStorageManager.setSectionsForYear(selectedYear, updatedSections);
 
     } else if (userForm.role === 'teacher') {
       const newTeacher: Teacher = {
@@ -443,9 +465,9 @@ export default function UserManagement() {
         selectedSubjects: [...selectedSubjects]
       };
 
-      const updatedTeachers = [...teachers, newTeacher];
+  const updatedTeachers = [...teachers, newTeacher];
       setTeachers(updatedTeachers);
-      LocalStorageManager.setTeachers(updatedTeachers);
+  LocalStorageManager.setTeachersForYear(selectedYear, updatedTeachers);
     } else if (userForm.role === 'admin') {
       const newAdmin = {
         ...baseUser,
@@ -462,7 +484,7 @@ export default function UserManagement() {
     }
 
     // Also save to main users array (for backward compatibility)
-    const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
     const newUserForMain = {
       ...baseUser,
       password: userForm.password // In a real app, this should be hashed
@@ -475,16 +497,18 @@ export default function UserManagement() {
       detail: { 
         action: 'create', 
         userType: userForm.role,
+        year: selectedYear,
         timestamp: new Date().toISOString() 
       }
     }));
 
     // Si es un estudiante, disparar evento específico
     if (userForm.role === 'student') {
-      window.dispatchEvent(new CustomEvent('studentAssignmentsUpdated', {
+    window.dispatchEvent(new CustomEvent('studentAssignmentsUpdated', {
         detail: { 
           action: 'create', 
           source: 'user-management',
+      year: selectedYear,
           timestamp: new Date().toISOString() 
         }
       }));
@@ -517,7 +541,7 @@ export default function UserManagement() {
     };
 
     // Update password if provided
-    if (userForm.password) {
+  if (userForm.password) {
       // In a real app, password should be hashed
     }
 
@@ -535,13 +559,13 @@ export default function UserManagement() {
           s.id === editingUser.id ? studentData : s
         );
         setStudents(updatedStudents);
-        LocalStorageManager.setStudents(updatedStudents);
+        LocalStorageManager.setStudentsForYear(selectedYear, updatedStudents);
 
         // Recalculate section counts automatically
-        const recalculateResult = EducationAutomation.recalculateSectionCounts(translate);
+        const recalculateResult = EducationAutomation.recalculateSectionCounts(translate, selectedYear);
         if (recalculateResult.success) {
           // Reload sections with updated counts
-          const updatedSections = LocalStorageManager.getSections();
+          const updatedSections = LocalStorageManager.getSectionsForYear(selectedYear);
           setSections(updatedSections);
         }
 
@@ -549,11 +573,11 @@ export default function UserManagement() {
         window.dispatchEvent(new CustomEvent('studentAssignmentsChanged'));
       } else {
         // If no section change, just update the student
-        const updatedStudents = students.map(s => 
+  const updatedStudents = students.map(s => 
           s.id === editingUser.id ? studentData : s
         );
         setStudents(updatedStudents);
-        LocalStorageManager.setStudents(updatedStudents);
+  LocalStorageManager.setStudentsForYear(selectedYear, updatedStudents);
 
         // Disparar evento para notificar cambios en estudiantes
         window.dispatchEvent(new CustomEvent('studentAssignmentsChanged'));
@@ -564,11 +588,11 @@ export default function UserManagement() {
       teacherData.preferredCourseId = userForm.courseId;
       teacherData.selectedSubjects = [...selectedSubjects];
       
-      const updatedTeachers = teachers.map(t => 
+  const updatedTeachers = teachers.map(t => 
         t.id === editingUser.id ? teacherData : t
       );
       setTeachers(updatedTeachers);
-      LocalStorageManager.setTeachers(updatedTeachers);
+  LocalStorageManager.setTeachersForYear(selectedYear, updatedTeachers);
     } else if (editingUser.role === 'admin') {
       // Update administrator data
       const adminData = {
@@ -592,20 +616,22 @@ export default function UserManagement() {
     localStorage.setItem('smart-student-users', JSON.stringify(updatedAllUsers));
 
     // 🔄 Disparar evento de sincronización para estudiantes específicos
-    window.dispatchEvent(new CustomEvent('usersUpdated', {
+  window.dispatchEvent(new CustomEvent('usersUpdated', {
       detail: { 
         action: 'update', 
         userType: editingUser.role,
+    year: selectedYear,
         timestamp: new Date().toISOString() 
       }
     }));
 
     // Si es un estudiante, disparar evento específico
     if (editingUser.role === 'student') {
-      window.dispatchEvent(new CustomEvent('studentAssignmentsUpdated', {
+    window.dispatchEvent(new CustomEvent('studentAssignmentsUpdated', {
         detail: { 
           action: 'update', 
           source: 'user-management',
+      year: selectedYear,
           timestamp: new Date().toISOString() 
         }
       }));
@@ -634,19 +660,19 @@ export default function UserManagement() {
               : s
           );
           setSections(updatedSections);
-          LocalStorageManager.setSections(updatedSections);
+          LocalStorageManager.setSectionsForYear(selectedYear, updatedSections);
         }
 
         const updatedStudents = students.filter(s => s.id !== user.id);
         setStudents(updatedStudents);
-        LocalStorageManager.setStudents(updatedStudents);
+        LocalStorageManager.setStudentsForYear(selectedYear, updatedStudents);
 
         // Disparar evento para notificar cambios en estudiantes
         window.dispatchEvent(new CustomEvent('studentAssignmentsChanged'));
       } else if (user.role === 'teacher') {
-        const updatedTeachers = teachers.filter(t => t.id !== user.id);
+  const updatedTeachers = teachers.filter(t => t.id !== user.id);
         setTeachers(updatedTeachers);
-        LocalStorageManager.setTeachers(updatedTeachers);
+  LocalStorageManager.setTeachersForYear(selectedYear, updatedTeachers);
       } else if (user.role === 'admin') {
         const updatedAdministrators = administrators.filter(a => a.id !== user.id);
         setAdministrators(updatedAdministrators);
@@ -658,20 +684,22 @@ export default function UserManagement() {
       localStorage.setItem('smart-student-users', JSON.stringify(updatedAllUsers));
 
       // 🔄 Disparar evento de sincronización para estudiantes específicos
-      window.dispatchEvent(new CustomEvent('usersUpdated', {
+    window.dispatchEvent(new CustomEvent('usersUpdated', {
         detail: { 
           action: 'delete', 
           userType: user.role,
+      year: selectedYear,
           timestamp: new Date().toISOString() 
         }
       }));
 
       // Si es un estudiante, disparar evento específico
       if (user.role === 'student') {
-        window.dispatchEvent(new CustomEvent('studentAssignmentsUpdated', {
+    window.dispatchEvent(new CustomEvent('studentAssignmentsUpdated', {
           detail: { 
             action: 'delete', 
             source: 'user-management',
+      year: selectedYear,
             timestamp: new Date().toISOString() 
           }
         }));
@@ -745,7 +773,7 @@ export default function UserManagement() {
 
   const getTeacherCourseInfo = (teacher: Teacher) => {
     // Obtener asignaciones de la pestaña Asignaciones
-    const teacherAssignments = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
+  const teacherAssignments = LocalStorageManager.getTeacherAssignmentsForYear(selectedYear);
     const teacherAssignmentsList = teacherAssignments.filter((assignment: any) => assignment.teacherId === teacher.id);
     
     if (teacherAssignmentsList.length > 0) {
@@ -827,6 +855,20 @@ export default function UserManagement() {
         </div>
         
         <div className="flex flex-wrap gap-2">
+          {/* Selector de año */}
+          <div className="flex items-center gap-2">
+            <Label className="text-sm text-muted-foreground">{translate('calendarYear') || 'Año'}</Label>
+            <Select value={String(selectedYear)} onValueChange={(v) => setSelectedYear(parseInt(v, 10))}>
+              <SelectTrigger className="w-[120px]">
+                <SelectValue placeholder={translate('selectYear') || 'Seleccionar año'} />
+              </SelectTrigger>
+              <SelectContent>
+                {availableYears.map(y => (
+                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <Button 
             onClick={() => { resetForm(); setUserForm(prev => ({ ...prev, role: 'student' })); setShowUserDialog(true); }}
             className="bg-blue-600 hover:bg-blue-500 text-white"

@@ -36,6 +36,12 @@ interface TeacherSubjectAssignment {
 export default function Assignments() {
   const { toast } = useToast();
   const { translate } = useLanguage();
+  // Año seleccionado compartido con módulos admin
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('admin-selected-year') || '')
+    return Number.isFinite(saved) && saved > 0 ? saved : new Date().getFullYear();
+  });
+  const [availableYears, setAvailableYears] = useState<number[]>(() => LocalStorageManager.listYears());
   const [students, setStudents] = useState<Student[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
@@ -50,18 +56,20 @@ export default function Assignments() {
   const [selectedSubjectName, setSelectedSubjectName] = useState('');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
 
-  // Load data on component mount
+  // Load data on component mount and when year changes
   useEffect(() => {
     loadData();
-  }, []);
+    try { localStorage.setItem('admin-selected-year', String(selectedYear)); } catch {}
+    setAvailableYears(LocalStorageManager.listYears());
+  }, [selectedYear]);
 
   const loadData = () => {
     try {
-      const studentsData = LocalStorageManager.getStudents();
-      const teachersData = LocalStorageManager.getTeachers();
-      const coursesData = LocalStorageManager.getCourses();
-      const sectionsData = LocalStorageManager.getSections();
-      const subjectsData = LocalStorageManager.getSubjects();
+  const studentsData = LocalStorageManager.getStudentsForYear(selectedYear);
+  const teachersData = LocalStorageManager.getTeachersForYear(selectedYear);
+  const coursesData = LocalStorageManager.getCoursesForYear(selectedYear);
+  const sectionsData = LocalStorageManager.getSectionsForYear(selectedYear);
+  const subjectsData = LocalStorageManager.getSubjectsForYear(selectedYear);
 
       setStudents(studentsData);
       setTeachers(teachersData);
@@ -69,8 +77,8 @@ export default function Assignments() {
       setSections(sectionsData);
       setSubjects(subjectsData);
 
-      // Load teacher assignments from localStorage
-      const assignmentsData = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
+  // Load teacher assignments for selected year
+  const assignmentsData = LocalStorageManager.getTeacherAssignmentsForYear(selectedYear);
       setTeacherAssignments(assignmentsData);
     } catch (error) {
       console.error('Error loading data:', error);
@@ -142,9 +150,9 @@ export default function Assignments() {
         assignedAt: new Date()
       };
 
-      const updatedAssignments = [...teacherAssignments, newAssignment];
-      setTeacherAssignments(updatedAssignments);
-      localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(updatedAssignments));
+  const updatedAssignments = [...teacherAssignments, newAssignment];
+  setTeacherAssignments(updatedAssignments);
+  LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, updatedAssignments);
 
       // Disparar evento personalizado para notificar cambios
       window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged'));
@@ -177,7 +185,7 @@ export default function Assignments() {
         a => !(a.sectionId === sectionId && a.subjectName === subjectName)
       );
       setTeacherAssignments(updatedAssignments);
-      localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(updatedAssignments));
+  LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, updatedAssignments);
 
       // Disparar evento personalizado para notificar cambios
       window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged'));
@@ -208,6 +216,20 @@ export default function Assignments() {
           <p className="text-muted-foreground">
             {translate('userManagementAssignmentsDesc') || 'Gestiona las asignaciones de profesores por curso, sección y asignatura'}
           </p>
+        </div>
+        {/* Año */}
+        <div className="flex items-center gap-2">
+          <Label className="text-xs opacity-80">{translate('calendarYear') || 'Año'}</Label>
+          <Select value={String(selectedYear)} onValueChange={(v) => setSelectedYear(Number(v))}>
+            <SelectTrigger className="w-[110px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {availableYears.map(y => (
+                <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 

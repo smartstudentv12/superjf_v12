@@ -88,8 +88,63 @@ export class LocalStorageManager {
     STUDENTS: 'smart-student-students',
     TEACHERS: 'smart-student-teachers',
     ASSIGNMENTS: 'smart-student-assignments',
-    CONFIG: 'smart-student-config'
+    CONFIG: 'smart-student-config',
+    TEACHER_ASSIGNMENTS: 'smart-student-teacher-assignments',
+    STUDENT_ASSIGNMENTS: 'smart-student-student-assignments'
   };
+
+  // Year-key helpers
+  private static yearToString(year?: number): string | null {
+    if (!year || !Number.isFinite(year)) return null;
+    return String(year);
+  }
+
+  private static keyWithYear(baseKey: string, year?: number): string {
+    const y = this.yearToString(year);
+    return y ? `${baseKey}-${y}` : baseKey;
+  }
+
+  // Discover existing years from known keys
+  static listYears(): number[] {
+    const years = new Set<number>();
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) || '';
+        const m = key.match(/smart-student-(?:courses|sections|subjects|students|teachers|teacher-assignments|student-assignments)-(\d{4})$/);
+        if (m) {
+          const y = parseInt(m[1], 10);
+          if (y >= 2000 && y <= 2100) years.add(y);
+        }
+      }
+    } catch {}
+    if (years.size === 0) years.add(new Date().getFullYear());
+    return Array.from(years).sort((a, b) => b - a);
+  }
+
+  // Bootstrap a year: optionally clone structure from another year
+  static bootstrapYear(targetYear: number, fromYear?: number) {
+    const dst = (k: string) => this.keyWithYear(k, targetYear);
+    const src = (k: string) => this.keyWithYear(k, fromYear);
+
+    const cloneArray = (key: string, mapFn?: (x: any) => any) => {
+      const base = fromYear ? JSON.parse(localStorage.getItem(src(key)) || '[]') : [];
+      const data = mapFn ? base.map(mapFn) : base;
+      localStorage.setItem(dst(key), JSON.stringify(data));
+    };
+
+    // Clone courses/sections/subjects from previous year if provided; reset counters
+    cloneArray(this.KEYS.COURSES);
+    cloneArray(this.KEYS.SECTIONS, (s: any) => ({ ...s, studentCount: 0, updatedAt: new Date() }));
+    cloneArray(this.KEYS.SUBJECTS);
+
+    // Empty collections for users and assignments (will be loaded per año)
+    localStorage.setItem(dst(this.KEYS.STUDENTS), '[]');
+    localStorage.setItem(dst(this.KEYS.TEACHERS), '[]');
+    localStorage.setItem(dst(this.KEYS.TEACHER_ASSIGNMENTS), '[]');
+    localStorage.setItem(dst(this.KEYS.STUDENT_ASSIGNMENTS), '[]');
+
+    return { success: true, year: targetYear };
+  }
 
   static getCourses() {
     return JSON.parse(localStorage.getItem(this.KEYS.COURSES) || '[]');
@@ -97,6 +152,18 @@ export class LocalStorageManager {
 
   static setCourses(courses: any[]) {
     localStorage.setItem(this.KEYS.COURSES, JSON.stringify(courses));
+  }
+
+  static getCoursesForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.COURSES, year);
+    // fallback: if not found, try non-suffixed
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.COURSES);
+    return JSON.parse(raw || '[]');
+  }
+
+  static setCoursesForYear(year: number, courses: any[]) {
+    const key = this.keyWithYear(this.KEYS.COURSES, year);
+    localStorage.setItem(key, JSON.stringify(courses));
   }
 
   static getSections() {
@@ -107,12 +174,34 @@ export class LocalStorageManager {
     localStorage.setItem(this.KEYS.SECTIONS, JSON.stringify(sections));
   }
 
+  static getSectionsForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.SECTIONS, year);
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.SECTIONS);
+    return JSON.parse(raw || '[]');
+  }
+
+  static setSectionsForYear(year: number, sections: any[]) {
+    const key = this.keyWithYear(this.KEYS.SECTIONS, year);
+    localStorage.setItem(key, JSON.stringify(sections));
+  }
+
   static getSubjects() {
     return JSON.parse(localStorage.getItem(this.KEYS.SUBJECTS) || '[]');
   }
 
   static setSubjects(subjects: any[]) {
     localStorage.setItem(this.KEYS.SUBJECTS, JSON.stringify(subjects));
+  }
+
+  static getSubjectsForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.SUBJECTS, year);
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.SUBJECTS);
+    return JSON.parse(raw || '[]');
+  }
+
+  static setSubjectsForYear(year: number, subjects: any[]) {
+    const key = this.keyWithYear(this.KEYS.SUBJECTS, year);
+    localStorage.setItem(key, JSON.stringify(subjects));
   }
 
   static getStudents() {
@@ -123,6 +212,17 @@ export class LocalStorageManager {
     localStorage.setItem(this.KEYS.STUDENTS, JSON.stringify(students));
   }
 
+  static getStudentsForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.STUDENTS, year);
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.STUDENTS);
+    return JSON.parse(raw || '[]');
+  }
+
+  static setStudentsForYear(year: number, students: any[]) {
+    const key = this.keyWithYear(this.KEYS.STUDENTS, year);
+    localStorage.setItem(key, JSON.stringify(students));
+  }
+
   static getTeachers() {
     return JSON.parse(localStorage.getItem(this.KEYS.TEACHERS) || '[]');
   }
@@ -131,12 +231,45 @@ export class LocalStorageManager {
     localStorage.setItem(this.KEYS.TEACHERS, JSON.stringify(teachers));
   }
 
+  static getTeachersForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.TEACHERS, year);
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.TEACHERS);
+    return JSON.parse(raw || '[]');
+  }
+
+  static setTeachersForYear(year: number, teachers: any[]) {
+    const key = this.keyWithYear(this.KEYS.TEACHERS, year);
+    localStorage.setItem(key, JSON.stringify(teachers));
+  }
+
   static getAssignments() {
     return JSON.parse(localStorage.getItem(this.KEYS.ASSIGNMENTS) || '[]');
   }
 
   static setAssignments(assignments: any[]) {
     localStorage.setItem(this.KEYS.ASSIGNMENTS, JSON.stringify(assignments));
+  }
+
+  static getTeacherAssignmentsForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.TEACHER_ASSIGNMENTS, year);
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.TEACHER_ASSIGNMENTS);
+    return JSON.parse(raw || '[]');
+  }
+
+  static setTeacherAssignmentsForYear(year: number, assignments: any[]) {
+    const key = this.keyWithYear(this.KEYS.TEACHER_ASSIGNMENTS, year);
+    localStorage.setItem(key, JSON.stringify(assignments));
+  }
+
+  static getStudentAssignmentsForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.STUDENT_ASSIGNMENTS, year);
+    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.STUDENT_ASSIGNMENTS);
+    return JSON.parse(raw || '[]');
+  }
+
+  static setStudentAssignmentsForYear(year: number, assignments: any[]) {
+    const key = this.keyWithYear(this.KEYS.STUDENT_ASSIGNMENTS, year);
+    localStorage.setItem(key, JSON.stringify(assignments));
   }
 
   static getConfig() {
@@ -234,12 +367,136 @@ export class UsernameGenerator {
  */
 export class EducationAutomation {
   /**
+   * Sanea vínculos estudiante->curso/sección cuando los IDs ya no existen
+   * - Elimina asignaciones de estudiantes con sectionId inválido
+   * - Quita courseId/sectionId de estudiantes con referencias rotas
+   */
+  static sanitizeStudentLinks(year?: number): { detached: number; removedAssignments: number } {
+    try {
+      const courses = year ? LocalStorageManager.getCoursesForYear(year) : LocalStorageManager.getCourses();
+      const sections = year ? LocalStorageManager.getSectionsForYear(year) : LocalStorageManager.getSections();
+      const students = year ? LocalStorageManager.getStudentsForYear(year) : LocalStorageManager.getStudents();
+      const assignments = year ? LocalStorageManager.getStudentAssignmentsForYear(year) : [];
+
+      const validCourseIds = new Set((courses || []).map((c: any) => c.id));
+      const validSectionIds = new Set((sections || []).map((s: any) => s.id));
+      const validStudentIds = new Set((students || []).map((u: any) => u.id));
+
+      // 1) Limpiar asignaciones que apuntan a secciones o estudiantes inexistentes
+      let removedAssignments = 0;
+      if (Array.isArray(assignments) && year) {
+        const filtered = assignments.filter((a: any) => validSectionIds.has(a.sectionId) && validStudentIds.has(a.studentId));
+        removedAssignments = assignments.length - filtered.length;
+        if (removedAssignments > 0) LocalStorageManager.setStudentAssignmentsForYear(year, filtered);
+      }
+
+      // 2) Desasignar estudiantes con referencias rotas
+      let detached = 0;
+      const sanitizedStudents = (students || []).map((s: any) => {
+        const hasBadCourse = s.courseId && !validCourseIds.has(s.courseId);
+        const hasBadSection = s.sectionId && !validSectionIds.has(s.sectionId);
+        if (hasBadCourse || hasBadSection) {
+          detached++;
+          return { ...s, courseId: undefined, sectionId: undefined };
+        }
+        return s;
+      });
+
+      if (year) LocalStorageManager.setStudentsForYear(year, sanitizedStudents);
+      else LocalStorageManager.setStudents(sanitizedStudents);
+
+      return { detached, removedAssignments };
+    } catch {
+      return { detached: 0, removedAssignments: 0 };
+    }
+  }
+
+  /**
+   * Reasigna estudiantes a secciones actuales cuando se recrearon cursos/secciones
+   * Usa smart-student-users.activeCourses[0] como nombre de curso y la letra 'section' si existe; si no, usa 'A'.
+   */
+  static reassignStudentsToExistingSections(year?: number): { reassigned: number } {
+    try {
+      const y = year;
+      const courses = y ? LocalStorageManager.getCoursesForYear(y) : LocalStorageManager.getCourses();
+      const sections = y ? LocalStorageManager.getSectionsForYear(y) : LocalStorageManager.getSections();
+      const students = y ? LocalStorageManager.getStudentsForYear(y) : LocalStorageManager.getStudents();
+
+      const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+      const byId = new Map<string, any>();
+      const byUsername = new Map<string, any>();
+      for (const u of allUsers) {
+        if (u?.id) byId.set(String(u.id), u);
+        if (u?.username) byUsername.set(String(u.username).toLowerCase(), u);
+      }
+
+      const nameToCourse = new Map<string, any>();
+      for (const c of courses || []) nameToCourse.set(String(c.name), c);
+
+      let reassigned = 0;
+      const updatedStudents = (students || []).map((s: any) => {
+        // Si ya tiene sectionId válido, no tocar
+        if (s?.sectionId && (sections || []).some((sec: any) => sec.id === s.sectionId)) return s;
+
+        // Determinar nombre de curso desde smart-student-users
+        const candidate = (s?.id && byId.get(String(s.id))) || (s?.username && byUsername.get(String(s.username).toLowerCase()));
+        const courseName = Array.isArray(candidate?.activeCourses) && candidate.activeCourses.length > 0 
+          ? candidate.activeCourses[0] 
+          : undefined;
+        const course = courseName ? nameToCourse.get(courseName) : undefined;
+        if (!course) return s; // sin referencia de curso no podemos reasignar
+
+        // Determinar letra de sección preferida
+        const preferredLetter = (typeof s?.section === 'string' && s.section.trim()) ? String(s.section).trim() : 'A';
+        const options = (sections || []).filter((sec: any) => sec.courseId === course.id);
+        if (options.length === 0) return s;
+        const byLetter = options.find((sec: any) => String(sec.name).toUpperCase() === preferredLetter.toUpperCase());
+        const target = byLetter || options.find((sec: any) => String(sec.name).toUpperCase() === 'A') || options[0];
+        if (!target) return s;
+
+        reassigned++;
+        return { ...s, courseId: course.id, sectionId: target.id };
+      });
+
+      if (y) LocalStorageManager.setStudentsForYear(y, updatedStudents);
+      else LocalStorageManager.setStudents(updatedStudents);
+
+      // Asegurar registros en student-assignments para los reasignados
+      if (y) {
+        const existing: any[] = LocalStorageManager.getStudentAssignmentsForYear(y);
+        const keySet = new Set(existing.map(a => `${a.studentId}:${a.sectionId}`));
+        const toAdd: any[] = [];
+        for (const s of updatedStudents) {
+          if (!s?.id || !s?.sectionId) continue;
+          const key = `${s.id}:${s.sectionId}`;
+          if (!keySet.has(key)) {
+            toAdd.push({
+              id: `sa-${s.id}-${s.sectionId}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              studentId: s.id,
+              courseId: s.courseId,
+              sectionId: s.sectionId,
+              isActive: true,
+              assignedAt: new Date().toISOString(),
+              source: 'auto-reassign'
+            });
+            keySet.add(key);
+          }
+        }
+        if (toAdd.length > 0) LocalStorageManager.setStudentAssignmentsForYear(y, [...existing, ...toAdd]);
+      }
+
+      return { reassigned };
+    } catch {
+      return { reassigned: 0 };
+    }
+  }
+  /**
    * Crear secciones A y B para TODOS los cursos (versión de corrección)
    */
-  static forceCreateSectionsForAllCourses(translate?: (key: string) => string): { success: boolean; created: number; message: string } {
+  static forceCreateSectionsForAllCourses(translate?: (key: string) => string, year?: number): { success: boolean; created: number; message: string } {
     try {
-      const courses = LocalStorageManager.getCourses();
-      const existingSections = LocalStorageManager.getSections();
+      const courses = year ? LocalStorageManager.getCoursesForYear(year) : LocalStorageManager.getCourses();
+      const existingSections = year ? LocalStorageManager.getSectionsForYear(year) : LocalStorageManager.getSections();
       const newSections = [];
       let createdCount = 0;
 
@@ -299,7 +556,7 @@ export class EducationAutomation {
       // Guardar las nuevas secciones
       if (newSections.length > 0) {
         const allSections = [...existingSections, ...newSections];
-        LocalStorageManager.setSections(allSections);
+        year ? LocalStorageManager.setSectionsForYear(year, allSections) : LocalStorageManager.setSections(allSections);
         console.log('FORCE MODE - Sections saved to localStorage');
       }
 
@@ -322,10 +579,10 @@ export class EducationAutomation {
       };
     }
   }
-  static createStandardSections(translate?: (key: string) => string): { success: boolean; created: number; message: string } {
+  static createStandardSections(translate?: (key: string) => string, year?: number): { success: boolean; created: number; message: string } {
     try {
-      const courses = LocalStorageManager.getCourses();
-      const existingSections = LocalStorageManager.getSections();
+      const courses = year ? LocalStorageManager.getCoursesForYear(year) : LocalStorageManager.getCourses();
+      const existingSections = year ? LocalStorageManager.getSectionsForYear(year) : LocalStorageManager.getSections();
       const newSections = [];
       let createdCount = 0;
 
@@ -390,7 +647,7 @@ export class EducationAutomation {
       // Guardar las nuevas secciones
       if (newSections.length > 0) {
         const allSections = [...existingSections, ...newSections];
-        LocalStorageManager.setSections(allSections);
+        year ? LocalStorageManager.setSectionsForYear(year, allSections) : LocalStorageManager.setSections(allSections);
       }
 
       return {
@@ -416,9 +673,9 @@ export class EducationAutomation {
   /**
    * Obtener estadísticas de secciones por curso
    */
-  static getSectionStats(): { courseId: string; courseName: string; sectionsCount: number; hasAB: boolean }[] {
-    const courses = LocalStorageManager.getCourses();
-    const sections = LocalStorageManager.getSections();
+  static getSectionStats(year?: number): { courseId: string; courseName: string; sectionsCount: number; hasAB: boolean }[] {
+    const courses = year ? LocalStorageManager.getCoursesForYear(year) : LocalStorageManager.getCourses();
+    const sections = year ? LocalStorageManager.getSectionsForYear(year) : LocalStorageManager.getSections();
 
     return courses.map((course: Course) => {
       const courseSections = sections.filter((section: Section) => section.courseId === course.id);
@@ -437,9 +694,9 @@ export class EducationAutomation {
   /**
    * Crear cursos estándar del sistema educativo chileno
    */
-  static createStandardCourses(translate?: (key: string) => string): { success: boolean; created: number; message: string } {
+  static createStandardCourses(translate?: (key: string) => string, year?: number): { success: boolean; created: number; message: string } {
     try {
-      const existingCourses = LocalStorageManager.getCourses();
+      const existingCourses = year ? LocalStorageManager.getCoursesForYear(year) : LocalStorageManager.getCourses();
       const newCourses = [];
 
       // Cursos de Educación Básica
@@ -494,7 +751,7 @@ export class EducationAutomation {
       // Guardar los nuevos cursos
       if (newCourses.length > 0) {
         const allCourses = [...existingCourses, ...newCourses];
-        LocalStorageManager.setCourses(allCourses);
+        year ? LocalStorageManager.setCoursesForYear(year, allCourses) : LocalStorageManager.setCourses(allCourses);
       }
 
       return {
@@ -519,10 +776,28 @@ export class EducationAutomation {
   /**
    * Recalcula los contadores de estudiantes en todas las secciones
    */
-  static recalculateSectionCounts(translate?: (key: string) => string): { success: boolean; message: string; updated: number } {
+  static recalculateSectionCounts(translate?: (key: string) => string, year?: number): { success: boolean; message: string; updated: number } {
     try {
-      const students = LocalStorageManager.getStudents();
-      const sections = LocalStorageManager.getSections();
+  // Primero: sanear vínculos rotos si recrearon cursos/secciones
+  try { this.sanitizeStudentLinks(year); } catch {}
+
+  // Segundo: intentar reasignar estudiantes a secciones actuales usando nombres
+  try { this.reassignStudentsToExistingSections(year); } catch {}
+
+      // 1) Cargar secciones del año (o global legacy)
+      const sections = (year ? LocalStorageManager.getSectionsForYear(year) : LocalStorageManager.getSections()).map((section: any) => ({ ...section }));
+
+      // 2) Fuente primaria: asignaciones de estudiantes por año (garantiza consistencia)
+      const assignments = year ? LocalStorageManager.getStudentAssignmentsForYear(year) : [];
+
+      // 3) Fuente secundaria: colección anual de estudiantes
+      const studentsYear = year ? LocalStorageManager.getStudentsForYear(year) : LocalStorageManager.getStudents();
+
+      // 4) Fallback final: usuarios globales (legacy) con role=student
+      const globalUsersRaw = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+      const fallbackStudents = Array.isArray(globalUsersRaw)
+        ? globalUsersRaw.filter((u: any) => (u.role === 'student') && (u.sectionId || u.section))
+        : [];
 
       // Resetear todos los contadores a 0
       const updatedSections = sections.map((section: any) => ({
@@ -531,17 +806,44 @@ export class EducationAutomation {
       }));
 
       // Contar estudiantes por sección
-      students.forEach((student: any) => {
-        if (student.sectionId) {
-          const sectionIndex = updatedSections.findIndex((s: any) => s.id === student.sectionId);
-          if (sectionIndex !== -1) {
-            updatedSections[sectionIndex].studentCount++;
-          }
+      if (Array.isArray(assignments) && assignments.length > 0) {
+        // Usar asignaciones (studentId, sectionId) garantizadas
+        const bySection = new Map<string, Set<string>>();
+        for (const a of assignments) {
+          if (!a?.sectionId || !a?.studentId) continue;
+          if (!bySection.has(a.sectionId)) bySection.set(a.sectionId, new Set());
+          bySection.get(a.sectionId)!.add(a.studentId);
         }
-      });
+        for (const [sectionId, set] of bySection.entries()) {
+          const idx = updatedSections.findIndex((s: any) => s.id === sectionId);
+          if (idx !== -1) updatedSections[idx].studentCount = set.size;
+        }
+      } else if (Array.isArray(studentsYear) && studentsYear.length > 0) {
+        // Usar estudiantes del año (sectionId en el registro)
+        studentsYear.forEach((student: any) => {
+          const sid = student.sectionId || student.section; // tolerar campo legacy
+          if (sid) {
+            const sectionIndex = updatedSections.findIndex((s: any) => s.id === sid);
+            if (sectionIndex !== -1) {
+              updatedSections[sectionIndex].studentCount++;
+            }
+          }
+        });
+      } else if (fallbackStudents.length > 0) {
+        // Fallback final a usuarios globales (legacy)
+        fallbackStudents.forEach((student: any) => {
+          const sid = student.sectionId || student.section;
+          if (sid) {
+            const sectionIndex = updatedSections.findIndex((s: any) => s.id === sid);
+            if (sectionIndex !== -1) {
+              updatedSections[sectionIndex].studentCount++;
+            }
+          }
+        });
+      }
 
       // Guardar las secciones actualizadas
-      LocalStorageManager.setSections(updatedSections);
+  year ? LocalStorageManager.setSectionsForYear(year, updatedSections) : LocalStorageManager.setSections(updatedSections);
 
       return {
         success: true,

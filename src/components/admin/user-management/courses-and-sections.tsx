@@ -19,9 +19,11 @@ import {
   Trash2, 
   Save,
   X,
-  Building
+  Building,
+  RefreshCcw
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Switch } from '@/components/ui/switch';
 import { EducationCodeGenerator, LocalStorageManager, EducationAutomation } from '@/lib/education-utils';
 import { Course, Section, Subject } from '@/types/education';
 import { getSubjectsForCourseWithColors, getSubjectColor } from '@/lib/subjects-colors';
@@ -30,6 +32,12 @@ import { getAllCourses } from '@/lib/books-data';
 export default function CoursesAndSections() {
   const { toast } = useToast();
   const { translate } = useLanguage();
+  // Año seleccionado y lista de años disponibles
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('admin-selected-year') || '')
+    return Number.isFinite(saved) && saved > 0 ? saved : new Date().getFullYear();
+  });
+  const [availableYears, setAvailableYears] = useState<number[]>(() => LocalStorageManager.listYears());
   const [courses, setCourses] = useState<Course[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -38,8 +46,14 @@ export default function CoursesAndSections() {
   // Form states
   const [showCourseDialog, setShowCourseDialog] = useState(false);
   const [showSectionDialog, setShowSectionDialog] = useState(false);
+  const [showYearDialog, setShowYearDialog] = useState(false);
+  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [editingSection, setEditingSection] = useState<Section | null>(null);
+
+  // Year dialog state
+  const [newYearValue, setNewYearValue] = useState<string>(String(new Date().getFullYear()));
+  const [cloneFromCurrent, setCloneFromCurrent] = useState<boolean>(true);
 
   // Form data
   const [courseForm, setCourseForm] = useState({
@@ -54,16 +68,18 @@ export default function CoursesAndSections() {
   maxStudents: 45
   });
 
-  // Load data on component mount
+  // Load data on component mount and when year changes
   useEffect(() => {
     loadData();
-  }, []);
+    // Persistir selección de año para compartir entre pestañas admin
+    try { localStorage.setItem('admin-selected-year', String(selectedYear)); } catch {}
+  }, [selectedYear]);
 
   const loadData = () => {
     try {
-      const coursesData = LocalStorageManager.getCourses();
-      const sectionsData = LocalStorageManager.getSections();
-      const subjectsData = LocalStorageManager.getSubjects();
+      const coursesData = LocalStorageManager.getCoursesForYear(selectedYear);
+      const sectionsData = LocalStorageManager.getSectionsForYear(selectedYear);
+      const subjectsData = LocalStorageManager.getSubjectsForYear(selectedYear);
 
       setCourses(coursesData);
       setSections(sectionsData);
@@ -86,7 +102,7 @@ export default function CoursesAndSections() {
       console.log('=== DEBUGGING SECTION CREATION ===');
       LocalStorageManager.debugLocalStorage();
       
-      const result = EducationAutomation.createStandardSections(translate);
+  const result = EducationAutomation.createStandardSections(translate, selectedYear);
       
       if (result.success) {
         // Recargar datos
@@ -123,7 +139,7 @@ export default function CoursesAndSections() {
       console.log('=== FORCE MODE DEBUGGING ===');
       LocalStorageManager.debugLocalStorage();
       
-      const result = EducationAutomation.forceCreateSectionsForAllCourses(translate);
+  const result = EducationAutomation.forceCreateSectionsForAllCourses(translate, selectedYear);
       
       if (result.success) {
         loadData();
@@ -155,7 +171,7 @@ export default function CoursesAndSections() {
   const handleCreateStandardCourses = async () => {
     setIsLoading(true);
     try {
-      const result = EducationAutomation.createStandardCourses(translate);
+  const result = EducationAutomation.createStandardCourses(translate, selectedYear);
       
       if (result.success) {
         // Recargar datos
@@ -188,7 +204,12 @@ export default function CoursesAndSections() {
   const handleRecalculateCounters = async () => {
     setIsLoading(true);
     try {
-      const result = EducationAutomation.recalculateSectionCounts(translate);
+    // Primero, intentar reasignar estudiantes a secciones existentes para el año
+    const reassignRes = EducationAutomation.reassignStudentsToExistingSections?.(selectedYear);
+    const reassigned = Number(reassignRes?.reassigned || 0);
+
+    // Luego, recalcular contadores de secciones
+    const result = EducationAutomation.recalculateSectionCounts(translate, selectedYear);
       
       if (result.success) {
         // Recargar datos
@@ -196,7 +217,7 @@ export default function CoursesAndSections() {
         
         toast({
           title: translate('success') || 'Success',
-          description: result.message,
+      description: `${result.message}${reassigned ? ` — ${reassigned} ${(translate('configReassignedCount') || 'estudiantes reasignados')}` : ''}`,
           variant: 'default'
         });
       } else {
@@ -243,9 +264,9 @@ export default function CoursesAndSections() {
         updatedAt: new Date()
       };
 
-      const updatedCourses = [...courses, newCourse];
-      setCourses(updatedCourses);
-      LocalStorageManager.setCourses(updatedCourses);
+  const updatedCourses = [...courses, newCourse];
+  setCourses(updatedCourses);
+  LocalStorageManager.setCoursesForYear(selectedYear, updatedCourses);
 
       // Crear automáticamente secciones A y B
       const sectionA: Section = {
@@ -272,9 +293,9 @@ export default function CoursesAndSections() {
         updatedAt: new Date()
       };
 
-      const newSections = [...sections, sectionA, sectionB];
-      setSections(newSections);
-      LocalStorageManager.setSections(newSections);
+  const newSections = [...sections, sectionA, sectionB];
+  setSections(newSections);
+  LocalStorageManager.setSectionsForYear(selectedYear, newSections);
 
       // Crear asignaturas basadas en los libros disponibles
       const subjectsWithColors = getSubjectsForCourseWithColors(courseForm.name.trim());
@@ -300,7 +321,7 @@ export default function CoursesAndSections() {
       if (newSubjects.length > 0) {
         const updatedSubjects = [...subjects, ...newSubjects];
         setSubjects(updatedSubjects);
-        LocalStorageManager.setSubjects(updatedSubjects);
+        LocalStorageManager.setSubjectsForYear(selectedYear, updatedSubjects);
       }
 
       setCourseForm({ name: '', level: 'basica', description: '' });
@@ -339,8 +360,8 @@ export default function CoursesAndSections() {
         c.id === editingCourse.id ? updatedCourse : c
       );
       
-      setCourses(updatedCourses);
-      LocalStorageManager.setCourses(updatedCourses);
+  setCourses(updatedCourses);
+  LocalStorageManager.setCoursesForYear(selectedYear, updatedCourses);
 
       setEditingCourse(null);
       setCourseForm({ name: '', level: 'basica', description: '' });
@@ -375,14 +396,14 @@ export default function CoursesAndSections() {
         return;
       }
 
-      const updatedCourses = courses.filter(c => c.id !== courseId);
-      setCourses(updatedCourses);
-      LocalStorageManager.setCourses(updatedCourses);
+  const updatedCourses = courses.filter(c => c.id !== courseId);
+  setCourses(updatedCourses);
+  LocalStorageManager.setCoursesForYear(selectedYear, updatedCourses);
 
       // Also remove subjects for this course
-      const updatedSubjects = subjects.filter(s => s.courseId !== courseId);
-      setSubjects(updatedSubjects);
-      LocalStorageManager.setSubjects(updatedSubjects);
+  const updatedSubjects = subjects.filter(s => s.courseId !== courseId);
+  setSubjects(updatedSubjects);
+  LocalStorageManager.setSubjectsForYear(selectedYear, updatedSubjects);
 
       toast({
         title: translate('success') || 'Success',
@@ -420,9 +441,9 @@ export default function CoursesAndSections() {
         return;
       }
 
-      const updatedSections = sections.filter(s => s.id !== sectionId);
-      setSections(updatedSections);
-      LocalStorageManager.setSections(updatedSections);
+  const updatedSections = sections.filter(s => s.id !== sectionId);
+  setSections(updatedSections);
+  LocalStorageManager.setSectionsForYear(selectedYear, updatedSections);
 
       toast({
         title: translate('success') || 'Success',
@@ -463,9 +484,9 @@ export default function CoursesAndSections() {
         updatedAt: new Date()
       };
 
-      const updatedSections = [...sections, newSection];
-      setSections(updatedSections);
-      LocalStorageManager.setSections(updatedSections);
+  const updatedSections = [...sections, newSection];
+  setSections(updatedSections);
+  LocalStorageManager.setSectionsForYear(selectedYear, updatedSections);
 
   setSectionForm({ name: '', courseId: '', maxStudents: 45 });
       setShowSectionDialog(false);
@@ -504,17 +525,19 @@ export default function CoursesAndSections() {
       {/* Header with action buttons */}
       <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold flex items-center">
+          <h2 className="text-2xl font-bold flex items-center whitespace-nowrap">
             <Building className="w-6 h-6 mr-2 text-blue-500" />
-            {translate('userManagementTabCourses') || 'Cursos y Secciones'}
+            {(translate('userManagementTabCourses') && translate('userManagementTabCourses') !== 'userManagementTabCourses') ? translate('userManagementTabCourses') : 'Cursos y Secciones'}
           </h2>
-          <p className="text-muted-foreground">
-            {translate('coursesManageAcademicStructure') || 'Gestiona la estructura académica de tu institución'}
+          <p className="text-muted-foreground whitespace-nowrap">
+            {(translate('coursesManageAcademicStructure') && translate('coursesManageAcademicStructure') !== 'coursesManageAcademicStructure') ? translate('coursesManageAcademicStructure') : 'Gestiona la estructura académica de tu institución'}
           </p>
         </div>
         
-        <div className="flex flex-wrap gap-2">
-          <Button 
+  {/* Acciones y año en una sola fila */}
+  <div className="w-full">
+    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-1">
+      <Button 
             onClick={handleCreateStandardCourses}
             disabled={isLoading}
             variant="outline"
@@ -522,12 +545,12 @@ export default function CoursesAndSections() {
           >
             <GraduationCap className="w-4 h-4 mr-2" />
             {isLoading ? 
-              (translate('coursesCreating') || 'Creando...') : 
-              (translate('coursesCreateStandardCourses') || 'Crear Cursos Estándar')
+              ((translate('coursesCreating') && translate('coursesCreating') !== 'coursesCreating') ? translate('coursesCreating') : 'Creando...') : 
+  ((translate('coursesCreateStandardCourses') && translate('coursesCreateStandardCourses') !== 'coursesCreateStandardCourses') ? translate('coursesCreateStandardCourses') : 'Crea Cursos')
             }
           </Button>
 
-          <Button 
+      <Button 
             onClick={handleForceCreateSections}
             disabled={isLoading}
             variant="outline"
@@ -535,21 +558,8 @@ export default function CoursesAndSections() {
           >
             <Building className="w-4 h-4 mr-2" />
             {isLoading ? 
-              (translate('coursesCreating') || 'Creando...') : 
-              (translate('coursesCreateABSections') || 'Crear Secciones A y B')
-            }
-          </Button>
-
-          <Button 
-            onClick={handleRecalculateCounters}
-            disabled={isLoading}
-            variant="outline"
-            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200' : undefined}
-          >
-            <Users className="w-4 h-4 mr-2" />
-            {isLoading ? 
-              (translate('coursesRecalculating') || 'Recalculando...') : 
-              (translate('coursesRecalculateCounters') || 'Recalcular Contadores')
+              ((translate('coursesCreating') && translate('coursesCreating') !== 'coursesCreating') ? translate('coursesCreating') : 'Creando...') : 
+        ((translate('coursesCreateABSections') && translate('coursesCreateABSections') !== 'coursesCreateABSections') ? translate('coursesCreateABSections') : 'Crear Secciones')
             }
           </Button>
           
@@ -564,31 +574,31 @@ export default function CoursesAndSections() {
                 className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
               >
                 <Plus className="w-4 h-4 mr-2" />
-                {translate('coursesNewCourse') || 'Nuevo Curso'}
+                {(translate('coursesNewCourse') && translate('coursesNewCourse') !== 'coursesNewCourse') ? translate('coursesNewCourse') : 'Nuevo Curso'}
               </Button>
             </DialogTrigger>
             <DialogContent className="sm:max-w-md">
               <DialogHeader>
                 <DialogTitle>
                   {editingCourse ? 
-                    (translate('coursesEditCourse') || 'Editar Curso') : 
-                    (translate('coursesCreateNewCourse') || 'Crear Nuevo Curso')
+                    ((translate('coursesEditCourse') && translate('coursesEditCourse') !== 'coursesEditCourse') ? translate('coursesEditCourse') : 'Editar Curso') : 
+                    ((translate('coursesCreateNewCourse') && translate('coursesCreateNewCourse') !== 'coursesCreateNewCourse') ? translate('coursesCreateNewCourse') : 'Crear Nuevo Curso')
                   }
                 </DialogTitle>
               </DialogHeader>
               <div className="space-y-4">
                 <div>
-                  <Label htmlFor="courseName">{translate('coursesCourseName') || 'Nombre del Curso'} *</Label>
+                  <Label htmlFor="courseName">{(translate('coursesCourseName') && translate('coursesCourseName') !== 'coursesCourseName') ? translate('coursesCourseName') : 'Nombre del Curso'} *</Label>
                   <Input
                     id="courseName"
                     value={courseForm.name}
                     onChange={(e) => setCourseForm(prev => ({ ...prev, name: e.target.value }))}
-                    placeholder={translate('coursesCourseNamePlaceholder') || "Ej: Primer Año Básico"}
+                    placeholder={(translate('coursesCourseNamePlaceholder') && translate('coursesCourseNamePlaceholder') !== 'coursesCourseNamePlaceholder') ? translate('coursesCourseNamePlaceholder') : "Ej: Primer Año Básico"}
                   />
                 </div>
                 
                 <div>
-                  <Label htmlFor="courseLevel">{translate('coursesEducationalLevel') || 'Nivel Educativo'} *</Label>
+                  <Label htmlFor="courseLevel">{(translate('coursesEducationalLevel') && translate('coursesEducationalLevel') !== 'coursesEducationalLevel') ? translate('coursesEducationalLevel') : 'Nivel Educativo'} *</Label>
                   <Select
                     value={courseForm.level}
                     onValueChange={(value: 'basica' | 'media') => 
@@ -596,22 +606,22 @@ export default function CoursesAndSections() {
                     }
                   >
                     <SelectTrigger>
-                      <SelectValue placeholder={translate('coursesSelectLevel') || "Selecciona el nivel"} />
+                      <SelectValue placeholder={(translate('coursesSelectLevel') && translate('coursesSelectLevel') !== 'coursesSelectLevel') ? translate('coursesSelectLevel') : "Selecciona el nivel"} />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="basica">{translate('coursesBasicEducation') || 'Educación Básica'}</SelectItem>
-                      <SelectItem value="media">{translate('coursesSecondaryEducation') || 'Educación Media'}</SelectItem>
+                      <SelectItem value="basica">{(translate('coursesBasicEducation') && translate('coursesBasicEducation') !== 'coursesBasicEducation') ? translate('coursesBasicEducation') : 'Educación Básica'}</SelectItem>
+                      <SelectItem value="media">{(translate('coursesSecondaryEducation') && translate('coursesSecondaryEducation') !== 'coursesSecondaryEducation') ? translate('coursesSecondaryEducation') : 'Educación Media'}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 
                 <div>
-                  <Label htmlFor="courseDescription">{translate('coursesDescription') || 'Descripción'}</Label>
+                  <Label htmlFor="courseDescription">{(translate('coursesDescription') && translate('coursesDescription') !== 'coursesDescription') ? translate('coursesDescription') : 'Descripción'}</Label>
                   <Textarea
                     id="courseDescription"
                     value={courseForm.description}
                     onChange={(e) => setCourseForm(prev => ({ ...prev, description: e.target.value }))}
-                    placeholder={translate('coursesDescriptionPlaceholder') || "Descripción opcional del curso"}
+                    placeholder={(translate('coursesDescriptionPlaceholder') && translate('coursesDescriptionPlaceholder') !== 'coursesDescriptionPlaceholder') ? translate('coursesDescriptionPlaceholder') : "Descripción opcional del curso"}
                     rows={3}
                   />
                 </div>
@@ -624,8 +634,8 @@ export default function CoursesAndSections() {
                   >
                     <Save className="w-4 h-4 mr-2" />
                     {editingCourse ? 
-                      (translate('coursesUpdate') || 'Actualizar') : 
-                      (translate('coursesCreateCourse') || 'Crear Curso')
+                      ((translate('coursesUpdate') && translate('coursesUpdate') !== 'coursesUpdate') ? translate('coursesUpdate') : 'Actualizar') : 
+                      ((translate('coursesCreateCourse') && translate('coursesCreateCourse') !== 'coursesCreateCourse') ? translate('coursesCreateCourse') : 'Crear Curso')
                     }
                   </Button>
                   <Button
@@ -649,22 +659,22 @@ export default function CoursesAndSections() {
                 className={courses.length === 0 ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200'}
               >
                 <Plus className="w-4 h-4 mr-2" />
-                {translate('coursesNewSection') || 'Nueva Sección'}
+                {(translate('coursesNewSection') && translate('coursesNewSection') !== 'coursesNewSection') ? translate('coursesNewSection') : 'Nueva Sección'}
               </Button>
             </DialogTrigger>
             <DialogContent className="sm:max-w-md">
               <DialogHeader>
-                <DialogTitle>{translate('coursesCreateNewSection') || 'Crear Nueva Sección'}</DialogTitle>
+                <DialogTitle>{(translate('coursesCreateNewSection') && translate('coursesCreateNewSection') !== 'coursesCreateNewSection') ? translate('coursesCreateNewSection') : 'Crear Nueva Sección'}</DialogTitle>
               </DialogHeader>
               <div className="space-y-4">
                 <div>
-                  <Label htmlFor="sectionCourse">{translate('coursesCourse') || 'Curso'} *</Label>
+                  <Label htmlFor="sectionCourse">{(translate('coursesCourse') && translate('coursesCourse') !== 'coursesCourse') ? translate('coursesCourse') : 'Curso'} *</Label>
                   <Select
                     value={sectionForm.courseId}
                     onValueChange={(value) => setSectionForm(prev => ({ ...prev, courseId: value }))}
                   >
                     <SelectTrigger>
-                      <SelectValue placeholder={translate('coursesSelectCourse') || "Selecciona un curso"} />
+                      <SelectValue placeholder={(translate('coursesSelectCourse') && translate('coursesSelectCourse') !== 'coursesSelectCourse') ? translate('coursesSelectCourse') : "Selecciona un curso"} />
                     </SelectTrigger>
                     <SelectContent>
                       {courses.map(course => (
@@ -677,19 +687,19 @@ export default function CoursesAndSections() {
                 </div>
 
                 <div>
-                  <Label htmlFor="sectionName">{translate('coursesSectionName') || 'Nombre de Sección'} *</Label>
+                  <Label htmlFor="sectionName">{(translate('coursesSectionName') && translate('coursesSectionName') !== 'coursesSectionName') ? translate('coursesSectionName') : 'Nombre de Sección'} *</Label>
                   <Input
                     id="sectionName"
                     value={sectionForm.name}
                     onChange={(e) => setSectionForm(prev => ({ ...prev, name: e.target.value }))}
-                    placeholder={translate('coursesSectionNamePlaceholder') || "Ej: A o B"}
+                    placeholder={(translate('coursesSectionNamePlaceholder') && translate('coursesSectionNamePlaceholder') !== 'coursesSectionNamePlaceholder') ? translate('coursesSectionNamePlaceholder') : "Ej: A o B"}
                   />
                 </div>
 
                 <div className="flex gap-2 pt-4">
                   <Button onClick={handleCreateSection} disabled={isLoading} className="flex-1">
                     <Save className="w-4 h-4 mr-2" />
-                    {translate('coursesCreateSection') || 'Crear Sección'}
+                    {(translate('coursesCreateSection') && translate('coursesCreateSection') !== 'coursesCreateSection') ? translate('coursesCreateSection') : 'Crear Sección'}
                   </Button>
                   <Button variant="outline" onClick={() => setShowSectionDialog(false)} disabled={isLoading} className="border-gray-300 text-gray-700 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white">
                     <X className="w-4 h-4" />
@@ -698,7 +708,150 @@ export default function CoursesAndSections() {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
+          {/* Botón para actualizar carga de secciones (recalcular contadores) - ubicado antes del botón de borrar */}
+          <Button
+            onClick={handleRecalculateCounters}
+            disabled={isLoading}
+            variant="outline"
+            className={!isLoading ? 'border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800 transition-colors dark:border-teal-600 dark:text-teal-300 dark:hover:bg-teal-900/40 dark:hover:text-teal-200' : undefined}
+            title={(translate('coursesRecalculateCounters') && translate('coursesRecalculateCounters') !== 'coursesRecalculateCounters') ? translate('coursesRecalculateCounters') : 'Actualizar carga de secciones'}
+            aria-label={(translate('coursesRecalculateCounters') && translate('coursesRecalculateCounters') !== 'coursesRecalculateCounters') ? translate('coursesRecalculateCounters') : 'Actualizar carga de secciones'}
+          >
+            <RefreshCcw className="w-4 h-4" />
+          </Button>
+
+          {/* Danger: Delete all courses and sections for current year */}
+          <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
+            <DialogTrigger asChild>
+              <Button
+                variant="destructive"
+                className="bg-red-600 hover:bg-red-700"
+                onClick={() => {}}
+              >
+                <Trash2 className="w-4 h-4 mr-2" />
+                {(translate('deleteAll') && translate('deleteAll') !== 'deleteAll') ? translate('deleteAll') : 'Borrar Todo'}
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>{(translate('confirmDeleteTitle') && translate('confirmDeleteTitle') !== 'confirmDeleteTitle') ? translate('confirmDeleteTitle') : 'Confirmar eliminación'}</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4">
+                <p className="text-sm text-muted-foreground">
+                  {((translate('deleteCoursesAndSectionsConfirm') && translate('deleteCoursesAndSectionsConfirm') !== 'deleteCoursesAndSectionsConfirm') ? translate('deleteCoursesAndSectionsConfirm') : 'Esto eliminará todos los cursos, secciones y asignaturas del año seleccionado.')} {selectedYear}
+                </p>
+                <div className="flex gap-2 pt-2">
+                  <Button
+                    variant="destructive"
+                    onClick={() => {
+                      try {
+                        LocalStorageManager.setCoursesForYear(selectedYear, []);
+                        LocalStorageManager.setSectionsForYear(selectedYear, []);
+                        LocalStorageManager.setSubjectsForYear(selectedYear, []);
+                        // Limpiar asignaciones de estudiantes y docentes del año para evitar referencias colgantes
+                        try { LocalStorageManager.setStudentAssignmentsForYear(selectedYear, []); } catch {}
+                        try { LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, []); } catch {}
+                        setCourses([]);
+                        setSections([]);
+                        setSubjects([]);
+                        // Desasignar estudiantes con referencias rotas en este año (si quedaron)
+                        try { EducationAutomation.sanitizeStudentLinks(selectedYear); } catch {}
+                        setShowDeleteDialog(false);
+                        toast({ title: (translate('deleted') && translate('deleted') !== 'deleted') ? translate('deleted') : 'Eliminado', description: ((translate('coursesAndSectionsDeleted') && translate('coursesAndSectionsDeleted') !== 'coursesAndSectionsDeleted') ? translate('coursesAndSectionsDeleted') : 'Cursos, secciones y asignaturas eliminados') });
+                      } catch (e) {
+                        toast({ title: (translate('error') && translate('error') !== 'error') ? translate('error') : 'Error', description: ((translate('couldNotDelete') && translate('couldNotDelete') !== 'couldNotDelete') ? translate('couldNotDelete') : 'No se pudo eliminar'), variant: 'destructive' });
+                      }
+                    }}
+                  >
+                    {(translate('delete') && translate('delete') !== 'delete') ? translate('delete') : 'Borrar'}
+                  </Button>
+                  <Button variant="outline" onClick={() => setShowDeleteDialog(false)}>
+                    {(translate('cancel') && translate('cancel') !== 'cancel') ? translate('cancel') : 'Cancelar'}
+                  </Button>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+
+          {/* Controles de año al final de la fila */}
+          <div className="ml-auto flex items-center gap-2 shrink-0">
+            <Label className="text-xs opacity-80">{(translate('calendarYear') && translate('calendarYear') !== 'calendarYear') ? translate('calendarYear') : 'Año'}</Label>
+            <Select value={String(selectedYear)} onValueChange={(v) => setSelectedYear(Number(v))}>
+              <SelectTrigger className="w-[110px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {availableYears.map(y => (
+                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Dialog open={showYearDialog} onOpenChange={setShowYearDialog}>
+              <DialogTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-600 dark:text-amber-300 dark:hover:bg-amber-900/40"
+                  onClick={() => {
+                    setNewYearValue(String(new Date().getFullYear()));
+                    setCloneFromCurrent(true);
+                  }}
+                >
+                  {(translate('newYear') && translate('newYear') !== 'newYear') ? translate('newYear') : 'Nuevo Año'}
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>{(translate('newYear') && translate('newYear') !== 'newYear') ? translate('newYear') : 'Nuevo Año'}</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-4">
+                  <div>
+                    <Label htmlFor="newYearInput">{(translate('enterNewYear') && translate('enterNewYear') !== 'enterNewYear') ? translate('enterNewYear') : 'Ingresa el nuevo año (YYYY)'}</Label>
+                    <Input
+                      id="newYearInput"
+                      value={newYearValue}
+                      onChange={(e) => setNewYearValue(e.target.value.replace(/[^0-9]/g, '').slice(0,4))}
+                      placeholder={String(new Date().getFullYear())}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="text-sm">
+                      <div className="font-medium">{(translate('copyDataFromYear') && translate('copyDataFromYear') !== 'copyDataFromYear') ? translate('copyDataFromYear') : 'Copiar datos desde el año actual'}</div>
+                      <div className="text-muted-foreground">{selectedYear}</div>
+                    </div>
+                    <Switch checked={cloneFromCurrent} onCheckedChange={setCloneFromCurrent} />
+                  </div>
+                  <div className="flex gap-2 pt-2">
+                    <Button
+                      onClick={() => {
+                        const target = Number(newYearValue);
+                        if (!Number.isFinite(target) || String(target).length !== 4) {
+                          toast({ title: (translate('invalidYear') && translate('invalidYear') !== 'invalidYear') ? translate('invalidYear') : 'Año inválido', variant: 'destructive' });
+                          return;
+                        }
+                        try {
+                          LocalStorageManager.bootstrapYear(target, cloneFromCurrent ? selectedYear : undefined);
+                          const years = LocalStorageManager.listYears();
+                          setAvailableYears(years);
+                          setSelectedYear(target);
+                          setShowYearDialog(false);
+                          toast({ title: (translate('yearCreated') && translate('yearCreated') !== 'yearCreated') ? translate('yearCreated') : 'Año creado', description: String(target) });
+                        } catch (e) {
+                          toast({ title: (translate('error') && translate('error') !== 'error') ? translate('error') : 'Error', description: (translate('couldNotCreateYear') && translate('couldNotCreateYear') !== 'couldNotCreateYear') ? translate('couldNotCreateYear') : 'No se pudo crear el año', variant: 'destructive' });
+                        }
+                      }}
+                    >
+                      {(translate('create') && translate('create') !== 'create') ? translate('create') : 'Crear'}
+                    </Button>
+                    <Button variant="outline" onClick={() => setShowYearDialog(false)}>
+                      {(translate('cancel') && translate('cancel') !== 'cancel') ? translate('cancel') : 'Cancelar'}
+                    </Button>
+                  </div>
+                </div>
+              </DialogContent>
+            </Dialog>
+          </div>
+    </div>
+  </div>
       </div>
 
       {/* Courses Grid */}
