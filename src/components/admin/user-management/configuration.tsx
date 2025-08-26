@@ -67,10 +67,16 @@ export default function Configuration() {
     students: number;
     errors: number;
     errorMessages?: string[];
+  academicYear?: number;
     timestamp: string;
   } | null>(null);
   // Control de ventana emergente para el resumen de carga Excel
   const [showExcelSummaryDialog, setShowExcelSummaryDialog] = useState(false);
+  // Año académico activo para filtrar información mostrada en esta pestaña
+  const [year, setYear] = useState<number>(new Date().getFullYear());
+  const [calendarYears, setCalendarYears] = useState<number[]>([]);
+  // Forzar re-render de estadísticas al cambiar datos
+  const [statsRefreshKey, setStatsRefreshKey] = useState(0);
 
   // Form state for creating new user
   const [createUserFormData, setCreateUserFormData] = useState({
@@ -97,6 +103,71 @@ export default function Configuration() {
   useEffect(() => {
     loadConfiguration();
   }, []);
+
+  // Cargar/persistir año y recolectar años disponibles (admin-calendar-*)
+  useEffect(() => {
+    try {
+      const last = localStorage.getItem('admin-last-bulk-year');
+      const y = last ? parseInt(last, 10) : NaN;
+      if (!Number.isNaN(y)) setYear(y);
+    } catch {}
+    const loadCalendarYears = () => {
+      try {
+        const years: number[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('admin-calendar-')) {
+            const y = parseInt(k.replace('admin-calendar-', ''), 10);
+            if (!Number.isNaN(y) && !years.includes(y)) years.push(y);
+          }
+        }
+        if (!years.includes(new Date().getFullYear())) years.push(new Date().getFullYear());
+        years.sort((a, b) => b - a);
+        setCalendarYears(years);
+      } catch {}
+    };
+    loadCalendarYears();
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (e.key.startsWith('admin-calendar-')) loadCalendarYears();
+      if (e.key === 'admin-last-bulk-year') {
+        const y = e.newValue ? parseInt(String(e.newValue), 10) : NaN;
+        if (!Number.isNaN(y)) setYear(y);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // Refrescar tarjetas al recibir eventos de cambios (importaciones, asignaciones, etc.) y sincronizar año
+  useEffect(() => {
+    const handler = () => {
+      try {
+        const last = localStorage.getItem('admin-last-bulk-year');
+        const y = last ? parseInt(last, 10) : NaN;
+        if (!Number.isNaN(y)) setYear(y);
+      } catch {}
+      setStatsRefreshKey((k) => k + 1);
+    };
+    window.addEventListener('usersUpdated', handler);
+    window.addEventListener('studentAssignmentsChanged', handler);
+    window.addEventListener('teacherAssignmentsChanged', handler);
+    window.addEventListener('coursesChanged', handler);
+    window.addEventListener('sectionsChanged', handler);
+    return () => {
+      window.removeEventListener('usersUpdated', handler);
+      window.removeEventListener('studentAssignmentsChanged', handler);
+      window.removeEventListener('teacherAssignmentsChanged', handler);
+      window.removeEventListener('coursesChanged', handler);
+      window.removeEventListener('sectionsChanged', handler);
+    };
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem('admin-last-bulk-year', String(year)); } catch {}
+  // Mantener sincronizado el selector de carga masiva con el filtro de año
+  try { setBulkYear(year); } catch {}
+  }, [year]);
 
   // ✅ NUEVO: Cargar scripts de corrección dinámica automáticamente
   useEffect(() => {
@@ -142,6 +213,51 @@ export default function Configuration() {
     setTimeout(cargarScriptsCorrecion, 1000);
   }, []);
 
+  // Exportar datos del año actual (usuarios, profesores, admins, cursos, secciones, asignaciones)
+  const handleExportYearData = () => {
+    try {
+      const activeYear = year;
+  const users = LocalStorageManager.getUsers();
+  const students = LocalStorageManager.getStudents();
+      const teachers = JSON.parse(localStorage.getItem('smart-student-teachers') || '[]');
+      const admins = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
+      const courses = LocalStorageManager.getCourses();
+      const sections = LocalStorageManager.getSections();
+  const studentAssignments = LocalStorageManager.getStudentAssignments();
+      const teacherAssignments = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
+
+      const filterByYear = (arr: any[]) => (arr || []).filter((x: any) =>
+        typeof x?.academicYear === 'number' ? x.academicYear === activeYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() === activeYear : true)
+      );
+
+      const payload = {
+        meta: { exportedAt: new Date().toISOString(), academicYear: activeYear },
+        users: filterByYear(users),
+        students: filterByYear(students),
+        teachers: filterByYear(teachers),
+        administrators: filterByYear(admins),
+        courses: filterByYear(courses),
+        sections: filterByYear(sections),
+        studentAssignments: filterByYear(studentAssignments),
+        teacherAssignments: filterByYear(teacherAssignments)
+      };
+
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `smartstudent-datos-${activeYear}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      toast({ title: t('exportSuccess', 'Exportación lista'), description: `Descargando datos del año ${activeYear}` });
+    } catch (e) {
+      toast({ title: t('error', 'Error'), description: t('exportFailed', 'No se pudo exportar la información'), variant: 'destructive' });
+    }
+  };
+
   // ✅ NUEVA FUNCIÓN: Crear funciones básicas de corrección si no se pueden cargar los scripts
   const crearFuncionesBasicasCorrecion = () => {
     console.log('🔧 [FUNCIONES BÁSICAS] Creando funciones de corrección básicas...');
@@ -150,7 +266,7 @@ export default function Configuration() {
     if (typeof window.regenerarAsignacionesDinamicas !== 'function') {
       window.regenerarAsignacionesDinamicas = function() {
         try {
-          const usuarios = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+          const usuarios = LocalStorageManager.getUsers();
           const cursos = JSON.parse(localStorage.getItem('smart-student-courses') || '[]');
           const secciones = JSON.parse(localStorage.getItem('smart-student-sections') || '[]');
           
@@ -170,7 +286,7 @@ export default function Configuration() {
             }
           });
           
-          localStorage.setItem('smart-student-student-assignments', JSON.stringify(asignaciones));
+          safeSetStudentAssignments(asignaciones);
           
           return {
             exito: true,
@@ -191,8 +307,8 @@ export default function Configuration() {
     if (typeof window.validarAsignacionesManualmente !== 'function') {
       window.validarAsignacionesManualmente = function() {
         try {
-          const usuarios = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
-          const asignaciones = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
+          const usuarios = LocalStorageManager.getUsers();
+          const asignaciones = LocalStorageManager.getStudentAssignments();
           
           const estudiantes = usuarios.filter((u: any) => u.role === 'student' || u.role === 'estudiante');
           const problemas = [];
@@ -228,6 +344,16 @@ export default function Configuration() {
     }
     
     console.log('✅ [FUNCIONES BÁSICAS] Funciones básicas de corrección creadas');
+  };
+
+  // Utilidad: guardado seguro en localStorage con control de cuota y compactación
+  const safeSetStudentAssignments = (assignments: any[]) => {
+    try {
+      return LocalStorageManager.setStudentAssignments(assignments);
+    } catch (e) {
+      console.error('safeSetStudentAssignments error:', e);
+      return false;
+    }
   };
 
   const loadConfiguration = () => {
@@ -301,18 +427,37 @@ export default function Configuration() {
       const administrators = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
       const teacherAssignments = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
       
+      const isInYear = (obj: any) => {
+        if (typeof obj?.academicYear === 'number') return obj.academicYear === year;
+        if (obj?.createdAt) {
+          const d = new Date(obj.createdAt);
+          if (!isNaN(d.getTime())) return d.getFullYear() === year;
+        }
+        // Estricto: si no hay metadatos de año, no contar
+        return false;
+      };
+  const fStudents = students.filter(isInYear);
+  const fTeachers = teachers.filter(isInYear);
+  const fAdmins = administrators.filter(isInYear);
+  const fAssignments = (assignments || []).filter((a: any) => a.isActive && isInYear(a));
+  const fTeacherAssignments = (teacherAssignments || []).filter(isInYear);
+  // Filtrar estructura académica por el año seleccionado
+  const fCourses = courses.filter(isInYear);
+  const fSections = sections.filter(isInYear);
+  const fSubjects = subjects.filter(isInYear);
+
       return {
-        totalUsers: students.length + teachers.length + administrators.length,
-        students: students.length,
-        teachers: teachers.length,
-        administrators: administrators.length,
-        courses: courses.length,
-        sections: sections.length,
-        subjects: subjects.length,
-        assignments: assignments.filter((a: any) => a.isActive).length,
-        teacherAssignments: teacherAssignments.length,
-        assignedStudents: students.filter((s: any) => s.courseId && s.sectionId).length,
-        assignedTeachers: teachers.filter((t: any) => t.assignedSections && t.assignedSections.length > 0).length
+        totalUsers: fStudents.length + fTeachers.length + fAdmins.length,
+        students: fStudents.length,
+        teachers: fTeachers.length,
+        administrators: fAdmins.length,
+        courses: fCourses.length,
+        sections: fSections.length,
+        subjects: fSubjects.length,
+        assignments: fAssignments.length,
+        teacherAssignments: fTeacherAssignments.length,
+        assignedStudents: fStudents.filter((s: any) => s.courseId && s.sectionId).length,
+        assignedTeachers: fTeachers.filter((t: any) => t.assignedSections && t.assignedSections.length > 0).length
       };
     } catch (error) {
       return {
@@ -471,7 +616,7 @@ export default function Configuration() {
       console.log('📦 [EXPORTACIÓN BÁSICA] Usando exportación básica mejorada...');
       
       // ✅ MEJORAR EXPORTACIÓN: Asegurar que todos los usuarios tengan campos completos
-      const rawUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const rawUsers = LocalStorageManager.getUsers();
       const exportUsers = rawUsers.map((user: any) => {
         // Garantizar que cada usuario exportado tenga TODOS los campos necesarios para login
         return {
@@ -524,8 +669,8 @@ export default function Configuration() {
         administrators: JSON.parse(localStorage.getItem('smart-student-administrators') || '[]'),
         // Agregar asignaciones de profesores a cursos-secciones
         teacherAssignments: JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]'),
-        // ✅ NUEVA CARACTERÍSTICA: Incluir asignaciones de estudiantes
-        studentAssignments: JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]'),
+  // ✅ NUEVA CARACTERÍSTICA: Incluir asignaciones de estudiantes
+  studentAssignments: LocalStorageManager.getStudentAssignments(),
         // ✅ NUEVO: Incluir tareas/evaluaciones/comentarios/notificaciones/resultados/ asistencia
         tasks: JSON.parse(localStorage.getItem('smart-student-tasks') || '[]'),
         taskComments: JSON.parse(localStorage.getItem('smart-student-task-comments') || '[]'),
@@ -610,8 +755,8 @@ export default function Configuration() {
       console.log('💾 [RESPALDO] Creando respaldo de seguridad...');
       const respaldoSeguridad = {
         timestamp: new Date().toISOString(),
-        'smart-student-users': JSON.parse(localStorage.getItem('smart-student-users') || '[]'),
-        'smart-student-student-assignments': JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]'),
+  'smart-student-users': LocalStorageManager.getUsers(),
+  'smart-student-student-assignments': LocalStorageManager.getStudentAssignments(),
         'smart-student-teacher-assignments': JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]'),
         'smart-student-semesters': JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'),
         'calendarConfigs': (function() {
@@ -690,7 +835,7 @@ export default function Configuration() {
 
       // Asignaciones de estudiantes
       if (importedData.studentAssignments) {
-        localStorage.setItem('smart-student-student-assignments', JSON.stringify(importedData.studentAssignments));
+  safeSetStudentAssignments(importedData.studentAssignments);
       }
 
       // Colecciones adicionales
@@ -806,13 +951,13 @@ export default function Configuration() {
           ...(user.subjects && { subjects: user.subjects }),
           ...(user.section && { section: user.section })
         }));
-        localStorage.setItem('smart-student-users', JSON.stringify(repairedUsers));
+  LocalStorageManager.setUsers(repairedUsers);
       }
 
       // Validación/corrección post-importación
       console.log('🔍 [POST-IMPORTACIÓN] Ejecutando validación y corrección automática...');
       setTimeout(() => {
-        const asignacionesEstudiantes = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
+  const asignacionesEstudiantes = LocalStorageManager.getStudentAssignments();
         if (asignacionesEstudiantes.length === 0) {
           if (typeof window.regenerarAsignacionesDinamicas === 'function') {
             const resultado = window.regenerarAsignacionesDinamicas();
@@ -890,7 +1035,7 @@ export default function Configuration() {
     try {
       console.log('🔧 [CORRECCIÓN POST-IMPORTACIÓN] Aplicando corrección básica...');
       
-      const usuarios = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const usuarios = LocalStorageManager.getUsers();
       const cursos = JSON.parse(localStorage.getItem('smart-student-courses') || '[]');
       const secciones = JSON.parse(localStorage.getItem('smart-student-sections') || '[]');
       
@@ -933,7 +1078,7 @@ export default function Configuration() {
       });
       
       if (asignacionesBasicas.length > 0) {
-        localStorage.setItem('smart-student-student-assignments', JSON.stringify(asignacionesBasicas));
+  safeSetStudentAssignments(asignacionesBasicas);
         console.log(`✅ [CORRECCIÓN POST-IMPORTACIÓN] ${asignacionesBasicas.length} asignaciones básicas creadas`);
         
         toast({
@@ -1047,10 +1192,17 @@ export default function Configuration() {
         return key ? String(obj[key]).trim() : '';
       };
 
-      const courses: any[] = LocalStorageManager.getCourses();
-      const sections: any[] = LocalStorageManager.getSections();
-      const teachers: any[] = LocalStorageManager.getTeachers();
-      const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+      const coursesAll: any[] = LocalStorageManager.getCourses();
+      const sectionsAll: any[] = LocalStorageManager.getSections();
+      const teachersAll: any[] = LocalStorageManager.getTeachers();
+      const inYear = (x: any, y: number) => {
+        const yy = typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined);
+        return yy === y;
+      };
+      const courses: any[] = coursesAll.filter(c => inYear(c, bulkYear));
+      const sections: any[] = sectionsAll.filter(s => inYear(s, bulkYear));
+      const teachers: any[] = teachersAll.filter(t => inYear(t, bulkYear));
+  const allUsers: any[] = LocalStorageManager.getUsers();
 
       const tasks: any[] = JSON.parse(localStorage.getItem('smart-student-tasks') || '[]');
       const evaluations: any[] = JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]');
@@ -1086,7 +1238,7 @@ export default function Configuration() {
       };
 
       const userByUsername = new Map(allUsers.map((u: any) => [String(u.username || '').toLowerCase(), u]));
-      const teacherByUsername = new Map(teachers.map((t: any) => [String(t.username || '').toLowerCase(), t]));
+  const teacherByUsername = new Map(teachers.map((t: any) => [String(t.username || '').toLowerCase(), t]));
       const userByEmail = new Map(allUsers.map((u: any) => [String(u.email || '').toLowerCase(), u]));
 
       const typeMap: Record<string,string> = {
@@ -1340,16 +1492,34 @@ export default function Configuration() {
     }
   };
 
+  // 📅 Año seleccionado para cargas masivas (persistido)
+  const [bulkYear, setBulkYear] = React.useState<number>(new Date().getFullYear());
+  React.useEffect(() => {
+    try {
+      const last = localStorage.getItem('admin-last-bulk-year');
+      if (last) {
+        const y = parseInt(last, 10);
+  if (!Number.isNaN(y)) { setBulkYear(y); setYear(y); }
+      }
+    } catch {}
+  }, []);
+  React.useEffect(() => {
+    try { localStorage.setItem('admin-last-bulk-year', String(bulkYear)); } catch {}
+  }, [bulkYear]);
+
   const handleBulkTeacherAssignmentsUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const XLSX = await import('xlsx');
+  const XLSX = await import('xlsx');
       const data = await file.arrayBuffer();
       const workbook = XLSX.read(data, { type: 'array' });
       const sheetName = workbook.SheetNames[0];
       const sheet = workbook.Sheets[sheetName];
       const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  // Forzar y usar el año objetivo seleccionado
+  const targetYear = bulkYear;
+  try { localStorage.setItem('admin-last-bulk-year', String(targetYear)); } catch {}
 
       const normalize = (s: string) => String(s || '')
         .toLowerCase()
@@ -1365,10 +1535,17 @@ export default function Configuration() {
         return key ? String(obj[key]).trim() : '';
       };
 
-      const courses: any[] = LocalStorageManager.getCourses();
-      const sections: any[] = LocalStorageManager.getSections();
-      const teachers: any[] = LocalStorageManager.getTeachers();
-      const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+      const coursesAll: any[] = LocalStorageManager.getCourses();
+      const sectionsAll: any[] = LocalStorageManager.getSections();
+      const teachersAll: any[] = LocalStorageManager.getTeachers();
+      const inYear = (x: any, y: number) => {
+        const yy = typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined);
+        return yy === y;
+      };
+      const courses: any[] = coursesAll.filter(c => inYear(c, targetYear));
+      const sections: any[] = sectionsAll.filter(s => inYear(s, targetYear));
+      const teachers: any[] = teachersAll.filter(t => inYear(t, targetYear));
+  const allUsers: any[] = LocalStorageManager.getUsers();
       const teacherAssignments: any[] = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
 
       const availableSubjectsAll = getAllAvailableSubjects();
@@ -1409,16 +1586,18 @@ export default function Configuration() {
           .filter(Boolean);
       };
 
-      let created = 0;
+  let created = 0;
       let updatedTeachers = 0;
       const errors: string[] = [];
       const assignmentsToAdd: any[] = [];
 
-      const teacherByUsername = new Map(teachers.map((t: any) => [String(t.username || '').toLowerCase(), t]));
-      const userByEmail = new Map(allUsers.map((u: any) => [String(u.email || '').toLowerCase(), u]));
+  const teacherByUsername = new Map(teachers.map((t: any) => [String(t.username || '').toLowerCase(), t]));
+  const userByEmail = new Map(allUsers.map((u: any) => [String(u.email || '').toLowerCase(), u]));
 
-      const hasAssignment = (a: any[], teacherId: string, sectionId: string, subjectName?: string) =>
-        a.some(x => x.teacherId === teacherId && x.sectionId === sectionId && (x.subjectName || '') === (subjectName || ''));
+    const hasAssignment = (a: any[], teacherId: string, sectionId: string, subjectName?: string, y?: number) =>
+        a.some(x => x.teacherId === teacherId && x.sectionId === sectionId && (x.subjectName || '') === (subjectName || '') && (
+      (typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined)) === (y ?? targetYear)
+        ));
 
       let rowIndex = 1;
       for (const row of rows) {
@@ -1444,6 +1623,51 @@ export default function Configuration() {
         if (!teacher && teacherEmail) {
           const u = userByEmail.get(String(teacherEmail).toLowerCase());
           if (u) teacher = teachers.find((t: any) => t.username === u.username);
+        }
+        // Si no existe el profesor en el año objetivo, intentar auto-provisionarlo basándonos en usuarios/profesores de otros años
+        if (!teacher) {
+          // 1) Buscar en profesores de otros años por username o email
+          const teacherAnyYear = teachersAll.find((t: any) => {
+            const unOk = teacherUsername && String(t.username || '').toLowerCase() === String(teacherUsername).toLowerCase();
+            const emOk = teacherEmail && String(t.email || '').toLowerCase() === String(teacherEmail).toLowerCase();
+            return unOk || emOk;
+          });
+          // 2) Buscar usuario global por email/username
+          const userMatch = teacherAnyYear
+            ? null
+            : (teacherEmail
+                ? allUsers.find((u:any)=> String(u.email||'').toLowerCase()===String(teacherEmail).toLowerCase())
+                : (teacherUsername
+                    ? allUsers.find((u:any)=> String(u.username||'').toLowerCase()===String(teacherUsername).toLowerCase())
+                    : null));
+
+          if (teacherAnyYear || userMatch) {
+            const base = teacherAnyYear || userMatch;
+            const newId = (crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`) as string;
+            const guessedName = base.displayName || base.name || base.username || teacherUsername || 'Profesor';
+            const guessedUsername = base.username || teacherUsername || (guessedName || '').toLowerCase().replace(/\s+/g,'_');
+            const guessedEmail = base.email || teacherEmail || '';
+            const subjectsParsed = parseSubjectsToNames(subjectsStr);
+            const newTeacher: any = {
+              id: newId,
+              uniqueCode: EducationCodeGenerator.generateTeacherCode(),
+              username: guessedUsername,
+              name: guessedName,
+              email: guessedEmail,
+              rut: base.rut || undefined,
+              role: 'teacher',
+              isActive: true,
+              academicYear: targetYear,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              assignedSections: [],
+              selectedSubjects: subjectsParsed.length > 0 ? subjectsParsed : (base.selectedSubjects || [])
+            };
+            teachers.push(newTeacher);
+            teacherByUsername.set(String(newTeacher.username || '').toLowerCase(), newTeacher);
+            teacher = newTeacher;
+            updatedTeachers++;
+          }
         }
         if (!teacher) {
           errors.push(`Fila ${rowIndex}: Profesor no encontrado (${teacherUsername || teacherEmail})`);
@@ -1475,10 +1699,10 @@ export default function Configuration() {
               : ['General']);
 
         // Crear asignaciones
-        for (const sec of targetSections) {
+  for (const sec of targetSections) {
           for (const subjectName of subjectsForAssign) {
-            if (!hasAssignment(teacherAssignments, teacher.id, sec.id, subjectName) &&
-                !hasAssignment(assignmentsToAdd, teacher.id, sec.id, subjectName)) {
+      if (!hasAssignment(teacherAssignments, teacher.id, sec.id, subjectName, targetYear) &&
+        !hasAssignment(assignmentsToAdd, teacher.id, sec.id, subjectName, targetYear)) {
               assignmentsToAdd.push({
                 id: `ta-${teacher.id}-${sec.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
                 teacherId: teacher.id,
@@ -1487,7 +1711,8 @@ export default function Configuration() {
                 subjectName,
                 createdAt: new Date().toISOString(),
                 isActive: true,
-                source: 'bulk-excel'
+    source: 'bulk-excel',
+    academicYear: targetYear
               });
               created++;
             }
@@ -1506,21 +1731,29 @@ export default function Configuration() {
         localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(nextAssignments));
       }
 
-      if (updatedTeachers > 0) {
-        const newTeachers = teachers.map((t: any) => t.id === teachers.find((x:any)=> x.id===t.id)?.id ? t : t);
+      // Persistir profesores si hubo mutaciones (actualizaciones o auto-provisión)
+      if (updatedTeachers > 0 || assignmentsToAdd.length > 0) {
         // t ya fue mutado arriba; persistimos arreglo actualizado
-        LocalStorageManager.setTeachers(teachers);
+        // MUY IMPORTANTE: mezclar con profesores de otros años para no sobrescribirlos
+        const mergedTeachersAll = [
+          ...teachersAll.filter(t => !inYear(t, targetYear)),
+          ...teachers
+        ];
+        LocalStorageManager.setTeachers(mergedTeachersAll);
       }
 
       // Eventos para refrescar UI
       try {
         window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel', created } }));
         window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'bulk-teacher-assignments', created } }));
+        // Eventos específicos para sincronización automática
+        window.dispatchEvent(new CustomEvent('bulkImportCompleted', { detail: { action: 'teacher-assignments-import', year: targetYear, assignments: created } }));
+        window.dispatchEvent(new CustomEvent('excelImportCompleted', { detail: { action: 'teacher-assignments-import', year: targetYear, assignments: created } }));
       } catch {}
 
       toast({
         title: 'Asignaciones cargadas',
-        description: `Asignaciones creadas: ${created}. Errores: ${errors.length}`,
+        description: `Año: ${targetYear}. Asignaciones creadas: ${created}. Errores: ${errors.length}`,
         variant: errors.length ? 'destructive' : 'default'
       });
       if (errors.length) console.warn('[TEACHER ASSIGNMENTS IMPORT] Detalles:', errors);
@@ -1542,7 +1775,17 @@ export default function Configuration() {
     const file = event.target.files?.[0];
     if (!file) return;
     setIsExcelProcessing(true);
+    // Usar SIEMPRE el año seleccionado en la UI para la importación (declarado fuera del try para usarlo en finally)
+    const academicYear = bulkYear;
+    // Contadores y acumuladores declarados fuera del try para usarlos también en finally
+    let createdStudents = 0;
+    let createdTeachers = 0;
+    let createdAdmins = 0;
+    let createdTeacherAssignments = 0;
+    let createdStudentAssignments = 0; // Asignaciones de estudiantes creadas automáticamente
+    let errors: string[] = [];
     try {
+      try { localStorage.setItem('admin-last-bulk-year', String(academicYear)); } catch {}
       const XLSX = await import('xlsx');
       const data = await file.arrayBuffer();
       const workbook = XLSX.read(data, { type: 'array' });
@@ -1567,38 +1810,49 @@ export default function Configuration() {
       };
 
       // Cargar datos actuales
-  const courses: any[] = LocalStorageManager.getCourses();
-  const sections: any[] = LocalStorageManager.getSections();
+  const coursesAll: any[] = LocalStorageManager.getCourses();
+  const sectionsAll: any[] = LocalStorageManager.getSections();
   const students: any[] = LocalStorageManager.getStudents();
-  const teachers: any[] = LocalStorageManager.getTeachers();
+  const teachersAll: any[] = LocalStorageManager.getTeachers();
+  const inYear = (x: any, y: number) => {
+    const yy = typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined);
+    return yy === y;
+  };
+  const courses: any[] = coursesAll.filter(c => inYear(c, academicYear));
+  const sections: any[] = sectionsAll.filter(s => inYear(s, academicYear));
+  const teachers: any[] = teachersAll.filter(t => inYear(t, academicYear));
   const teacherAssignments: any[] = JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]');
-      const admins: any[] = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
-      const allUsers: any[] = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const admins: any[] = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
+  // Importante: obtener todos los usuarios (todas las versiones) para no perder años previos
+  const allUsers: any[] = LocalStorageManager.getUsers();
 
-      let createdStudents = 0;
-      let createdTeachers = 0;
-      let createdAdmins = 0;
-      let errors: string[] = [];
-      let createdTeacherAssignments = 0;
+  // contadores ya declarados arriba
 
       // Asignaciones pendientes cuando el curso/sección aún no existe en el momento de leer la fila
       const pendingTeacherAssignments: Array<{
         rut?: string; username?: string; email?: string;
-        courseName: string; sectionName?: string; subjects: string[]
+        courseName: string; sectionName?: string; subjects: string[];
+        academicYear?: number;
       }> = [];
 
-      const isUsernameTaken = (u: string) => {
-        return [...students, ...teachers, ...admins, ...allUsers].some((x: any) => x.username === u);
+      // Considerar ocupación de username dentro del año académico activo
+      const isUsernameTaken = (u: string, y?: number) => {
+        const targetY = typeof y === 'number' ? y : academicYear;
+        const sameYear = [...students, ...teachers, ...admins, ...allUsers].filter((x: any) => {
+          const yy = typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined);
+          return yy === targetY;
+        });
+        return sameYear.some((x: any) => x.username === u);
       };
 
       const ensureUsername = (name: string, desired?: string) => {
         let username = (desired || '').trim();
         if (!username) username = UsernameGenerator.generateFromName(name, 'student');
-        if (isUsernameTaken(username)) {
+        if (isUsernameTaken(username, academicYear)) {
           const base = UsernameGenerator.generateFromName(name, 'student');
           let attempt = base;
           let i = 1;
-          while (isUsernameTaken(attempt) && i < 1000) {
+          while (isUsernameTaken(attempt, academicYear) && i < 1000) {
             attempt = `${base}${i}`;
             i++;
           }
@@ -1670,10 +1924,16 @@ export default function Configuration() {
           .filter(Boolean);
       };
 
-      const hasAssignment = (a: any[], teacherId: string, sectionId: string, subjectName?: string) =>
-        a.some(x => x.teacherId === teacherId && x.sectionId === sectionId && (x.subjectName || '') === (subjectName || ''));
+      const hasAssignment = (a: any[], teacherId: string, sectionId: string, subjectName?: string, y?: number) =>
+        a.some(x => x.teacherId === teacherId && x.sectionId === sectionId && (x.subjectName || '') === (subjectName || '') && (
+          (typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined)) === (y ?? academicYear)
+        ));
 
       let rowIndex = 1; // para mensajes (1 = encabezado), datos inician en 2
+      // Cargar asignaciones existentes de estudiantes
+  const studentAssignments: any[] = LocalStorageManager.getStudentAssignments();
+      const hasStudentAssignment = (assigns: any[], studentId: string, sectionId: string) =>
+        assigns.some(a => a.studentId === studentId && a.sectionId === sectionId);
       for (const row of rows) {
         rowIndex++;
         const role = normRole(getByAliases(row, ['role','rol']));
@@ -1728,11 +1988,26 @@ export default function Configuration() {
             role: 'student',
             courseId: course.id,
             sectionId: section.id,
+            academicYear,
             allowedSubjects
           };
           students.push(newStudent);
+          // Crear asignación de estudiante a su curso/sección para el año activo si no existe
+          if (newStudent.courseId && newStudent.sectionId && !hasStudentAssignment(studentAssignments, newStudent.id, newStudent.sectionId)) {
+            studentAssignments.push({
+              id: `sa-${newStudent.id}-${newStudent.sectionId}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              studentId: newStudent.id,
+              courseId: newStudent.courseId,
+              sectionId: newStudent.sectionId,
+              academicYear,
+              isActive: true,
+              assignedAt: new Date().toISOString(),
+              source: 'bulk-excel'
+            });
+            createdStudentAssignments++;
+          }
           // Agregar al arreglo principal de usuarios SOLO cuando se crea el usuario
-          allUsers.push({ ...newStudent, role: 'student', password });
+          allUsers.push({ ...newStudent, role: 'student', password, academicYear });
           createdStudents++;
         } else if (role === 'teacher') {
           // Profesores: permitir abreviaturas (MAT, LEN, HIST, CPC, etc.) o nombres completos
@@ -1742,11 +2017,17 @@ export default function Configuration() {
           }
 
           // Intentar encontrar profesor existente por RUT/username/email (para evitar duplicados)
-          const teacherIdx = teachers.findIndex((t: any) =>
-            (t.rut && t.rut === rut) ||
-            (t.username && t.username.toLowerCase() === (baseUser.username || '').toLowerCase()) ||
-            (t.email && t.email.toLowerCase() === (baseUser.email || '').toLowerCase())
-          );
+          // Buscar profesor existente SOLO dentro del año académico actual
+          const teacherIdx = teachers.findIndex((t: any) => {
+            const ty = typeof t?.academicYear === 'number' ? t.academicYear : (t?.createdAt ? new Date(t.createdAt).getFullYear() : undefined);
+            const sameYear = ty === academicYear;
+            if (!sameYear) return false;
+            return (
+              (t.rut && t.rut === rut) ||
+              (t.username && t.username.toLowerCase() === (baseUser.username || '').toLowerCase()) ||
+              (t.email && t.email.toLowerCase() === (baseUser.email || '').toLowerCase())
+            );
+          });
 
           let teacherRef: any;
           if (teacherIdx >= 0) {
@@ -1761,54 +2042,90 @@ export default function Configuration() {
               uniqueCode: EducationCodeGenerator.generateTeacherCode(),
               role: 'teacher',
               assignedSections: [],
-              selectedSubjects
+              selectedSubjects,
+              academicYear
             };
             teachers.push(teacherRef);
             createdTeachers++;
             // Agregar al arreglo principal de usuarios SOLO cuando se crea el usuario
-            allUsers.push({ ...teacherRef, role: 'teacher', password });
+            allUsers.push({ ...teacherRef, role: 'teacher', password, academicYear });
           }
 
-          // Intentar crear asignaciones si vienen curso/sección en la fila
-          const wantedCourseNorm = normalize(courseName);
-          const wantedSectionNorm = normalize(sectionName);
-          const course = courses.find((c: any) => normalize(c.name || '') === wantedCourseNorm);
-          const secs = course
-            ? sections.filter((s: any) => s.courseId === course.id && (!wantedSectionNorm || normalize(s.name || '') === wantedSectionNorm))
-            : [];
-
-          const subjectsForAssign = selectedSubjects.length > 0 ? selectedSubjects : (teacherRef.selectedSubjects || []);
-          if (course && secs.length > 0) {
-            for (const sec of secs) {
-              for (const subjectName of subjectsForAssign) {
-                if (!hasAssignment(teacherAssignments, teacherRef.id, sec.id, subjectName)) {
-                  teacherAssignments.push({
-                    id: `ta-${teacherRef.id}-${sec.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                    teacherId: teacherRef.id,
-                    teacherUsername: teacherRef.username,
-                    courseId: course.id,
-                    sectionId: sec.id,
-                    subjectName,
-                    isActive: true,
-                    createdAt: new Date().toISOString()
-                  });
-                  createdTeacherAssignments++;
+          // MEJORADO: Crear asignaciones automáticas para TODAS las secciones si no se especifica curso/sección
+          if (!courseName && selectedSubjects.length > 0) {
+            // Sin curso especificado: asignar a TODAS las secciones de TODOS los cursos del año
+            console.log(`🔄 Asignando profesor ${teacherRef.name} a todas las secciones del año ${academicYear}`);
+            
+            for (const course of courses) {
+              const courseSections = sections.filter((s: any) => s.courseId === course.id);
+              for (const section of courseSections) {
+                for (const subjectName of selectedSubjects) {
+                  if (!hasAssignment(teacherAssignments, teacherRef.id, section.id, subjectName, academicYear)) {
+                    teacherAssignments.push({
+                      id: `ta-${teacherRef.id}-${section.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                      teacherId: teacherRef.id,
+                      teacherUsername: teacherRef.username,
+                      courseId: course.id,
+                      sectionId: section.id,
+                      subjectName,
+                      academicYear,
+                      isActive: true,
+                      createdAt: new Date().toISOString(),
+                      source: 'bulk-excel-auto'
+                    });
+                    createdTeacherAssignments++;
+                  }
                 }
+                // Sincronizar assignedSections del profesor
+                if (!Array.isArray(teacherRef.assignedSections)) teacherRef.assignedSections = [];
+                if (!teacherRef.assignedSections.includes(section.id)) teacherRef.assignedSections.push(section.id);
               }
-              // Sincronizar assignedSections del profesor
-              if (!Array.isArray(teacherRef.assignedSections)) teacherRef.assignedSections = [];
-              if (!teacherRef.assignedSections.includes(sec.id)) teacherRef.assignedSections.push(sec.id);
             }
-          } else if (courseName) {
-            // Guardar pendiente si el curso/sección aún no existe
-            pendingTeacherAssignments.push({
-              rut,
-              username: baseUser.username,
-              email: baseUser.email,
-              courseName,
-              sectionName,
-              subjects: subjectsForAssign
-            });
+          } else {
+            // Con curso especificado: lógica original
+            const wantedCourseNorm = normalize(courseName);
+            const wantedSectionNorm = normalize(sectionName);
+            const course = courses.find((c: any) => normalize(c.name || '') === wantedCourseNorm);
+            const secs = course
+              ? sections.filter((s: any) => s.courseId === course.id && (!wantedSectionNorm || normalize(s.name || '') === wantedSectionNorm))
+              : [];
+
+            const subjectsForAssign = selectedSubjects.length > 0 ? selectedSubjects : (teacherRef.selectedSubjects || []);
+            if (course && secs.length > 0) {
+              for (const sec of secs) {
+                for (const subjectName of subjectsForAssign) {
+                  if (!hasAssignment(teacherAssignments, teacherRef.id, sec.id, subjectName, academicYear)) {
+                    teacherAssignments.push({
+                      id: `ta-${teacherRef.id}-${sec.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                      teacherId: teacherRef.id,
+                      teacherUsername: teacherRef.username,
+                      courseId: course.id,
+                      sectionId: sec.id,
+                      subjectName,
+                      academicYear,
+                      isActive: true,
+                      createdAt: new Date().toISOString(),
+                      source: 'bulk-excel'
+                    });
+                    createdTeacherAssignments++;
+                  }
+                }
+                // Sincronizar assignedSections del profesor
+                if (!Array.isArray(teacherRef.assignedSections)) teacherRef.assignedSections = [];
+                if (!teacherRef.assignedSections.includes(sec.id)) teacherRef.assignedSections.push(sec.id);
+              }
+            } else if (courseName) {
+              // Guardar pendiente si el curso/sección aún no existe
+              pendingTeacherAssignments.push({
+                rut,
+                username: baseUser.username,
+                email: baseUser.email,
+                courseName,
+                sectionName,
+                subjects: subjectsForAssign,
+                academicYear
+              });
+            }
           }
         } else if (role === 'admin') {
           const newAdmin = {
@@ -1817,11 +2134,12 @@ export default function Configuration() {
             role: 'admin',
             displayName: name,
             activeCourses: [],
-            password
+            password,
+            academicYear
           };
           admins.push(newAdmin);
           // Agregar al arreglo principal de usuarios SOLO cuando se crea el usuario
-          allUsers.push({ ...newAdmin, role: 'admin', password });
+          allUsers.push({ ...newAdmin, role: 'admin', password, academicYear });
           createdAdmins++;
         } else {
           errors.push(`Rol desconocido: ${getByAliases(row, ['role','rol'])}`);
@@ -1832,20 +2150,34 @@ export default function Configuration() {
 
       // Persistir cambios
       LocalStorageManager.setStudents(students);
-      LocalStorageManager.setTeachers(teachers);
+      // IMPORTANTE: preservar profesores de otros años.
+      // "teachers" contiene solo el año actual; debemos mezclar con teachersAll para no perder años anteriores.
+      const mergedTeachersAll = [
+        // profesores de otros años
+        ...teachersAll.filter(t => !inYear(t, academicYear)),
+        // profesores del año actual (actualizados o recién creados)
+        ...teachers
+      ];
+      LocalStorageManager.setTeachers(mergedTeachersAll);
       localStorage.setItem('smart-student-administrators', JSON.stringify(admins));
-      // Deduplicar usuarios por RUT o username/email + rol para evitar múltiples entradas por filas repetidas
+      // Deduplicar usuarios por (RUT o username/email) + rol + año para evitar duplicados dentro del mismo año
       const dedupMap = new Map<string, any>();
       for (const u of allUsers) {
         const rutKey = cleanRut(u.rut || '') || '';
         const idKey = rutKey || (u.username ? `u:${String(u.username).toLowerCase()}` : (u.email ? `e:${String(u.email).toLowerCase()}` : `id:${u.id}`));
         const roleKey = String(u.role || '').toLowerCase();
-        const key = `${idKey}|${roleKey}`;
+        const y = typeof u?.academicYear === 'number' ? u.academicYear : (u?.createdAt ? new Date(u.createdAt).getFullYear() : undefined);
+        const yearKey = typeof y === 'number' ? `|year:${y}` : '';
+        const key = `${idKey}|${roleKey}${yearKey}`;
         if (!dedupMap.has(key)) dedupMap.set(key, u);
       }
       const uniqueUsers = Array.from(dedupMap.values());
-      localStorage.setItem('smart-student-users', JSON.stringify(uniqueUsers));
+  LocalStorageManager.setUsers(uniqueUsers);
   localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(teacherAssignments));
+  // Persistir asignaciones de estudiantes creadas automáticamente
+  if (createdStudentAssignments > 0) {
+    safeSetStudentAssignments(studentAssignments);
+  }
   try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel-initial' } })); } catch {}
 
       // Auto: crear cursos/Secciones estándar si faltan y recalcular contadores
@@ -1864,9 +2196,11 @@ export default function Configuration() {
         console.log('[BULK IMPORT][AUTO] createCourses:', createCoursesRes, 'createSections:', createSectionsRes, 'recalc:', recalcRes);
 
         // Resolver asignaciones pendientes ahora que podrían existir cursos/secciones
-        if (pendingTeacherAssignments.length > 0) {
-          const coursesNow: any[] = LocalStorageManager.getCourses();
-          const sectionsNow: any[] = LocalStorageManager.getSections();
+  if (pendingTeacherAssignments.length > 0) {
+          const coursesNowAll: any[] = LocalStorageManager.getCourses();
+          const sectionsNowAll: any[] = LocalStorageManager.getSections();
+          const coursesNow = coursesNowAll.filter(c => inYear(c, academicYear));
+          const sectionsNow = sectionsNowAll.filter(s => inYear(s, academicYear));
 
           for (const pending of pendingTeacherAssignments) {
             const t = teachers.find((x: any) =>
@@ -1882,7 +2216,7 @@ export default function Configuration() {
               : sectionsNow.filter((s: any) => s.courseId === course.id);
             for (const sec of secs) {
               for (const subjectName of pending.subjects) {
-                if (!hasAssignment(teacherAssignments, t.id, sec.id, subjectName)) {
+                if (!hasAssignment(teacherAssignments, t.id, sec.id, subjectName, academicYear)) {
                   teacherAssignments.push({
                     id: `ta-${t.id}-${sec.id}-${subjectName}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
                     teacherId: t.id,
@@ -1890,6 +2224,7 @@ export default function Configuration() {
                     courseId: course.id,
                     sectionId: sec.id,
                     subjectName,
+                    academicYear: (pending as any).academicYear ?? academicYear,
                     isActive: true,
                     createdAt: new Date().toISOString()
                   });
@@ -1902,7 +2237,8 @@ export default function Configuration() {
           }
 
           // Persistir asignaciones y profesores actualizados tras resolver pendientes
-          LocalStorageManager.setTeachers(teachers);
+          // Guardamos el arreglo completo de profesores (todos los años), ya que "teachers" es solo del año objetivo
+          LocalStorageManager.setTeachers(teachersAll);
           localStorage.setItem('smart-student-teacher-assignments', JSON.stringify(teacherAssignments));
           try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel-pending-resolved' } })); } catch {}
         }
@@ -1923,15 +2259,71 @@ export default function Configuration() {
 
   // Notificar a otros módulos (antes del toast) para refrescar vistas
       try {
-        window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'bulk-import-excel', students: createdStudents, teachers: createdTeachers, admins: createdAdmins } }));
-        if (createdStudents > 0) {
-          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'bulk-import-excel' } }));
+        console.log('🔔 DISPARANDO EVENTOS DE SINCRONIZACIÓN...', { students: createdStudents, teachers: createdTeachers, admins: createdAdmins, year: academicYear });
+        
+        window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'bulk-import-excel', students: createdStudents, teachers: createdTeachers, admins: createdAdmins, year: academicYear } }));
+        
+        if (createdStudents > 0 || createdStudentAssignments > 0) {
+          window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'bulk-import-excel', created: createdStudentAssignments, year: academicYear } }));
         }
-      } catch {}
+        
+        if (createdTeachers > 0 || createdTeacherAssignments > 0) {
+          window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel', created: createdTeacherAssignments, year: academicYear } }));
+        }
+        
+        // Eventos específicos para sincronización automática
+        window.dispatchEvent(new CustomEvent('bulkImportCompleted', { detail: { action: 'excel-import', year: academicYear, students: createdStudents, teachers: createdTeachers, admins: createdAdmins } }));
+        window.dispatchEvent(new CustomEvent('excelImportCompleted', { detail: { action: 'excel-import', year: academicYear, students: createdStudents, teachers: createdTeachers, admins: createdAdmins } }));
+        
+        // Evento general para forzar actualización
+        window.dispatchEvent(new CustomEvent('forceRefreshAssignments', { detail: { action: 'bulk-import-excel', year: academicYear } }));
+        
+        console.log('✅ EVENTOS DISPARADOS EXITOSAMENTE');
+      } catch (error) {
+        console.error('❌ ERROR DISPARANDO EVENTOS:', error);
+      }
 
-      toast({
+  // Ajustar año activo al usado en la carga y notificar
+  try { localStorage.setItem('admin-last-bulk-year', String(academicYear)); } catch {}
+  
+  // NUEVA: Forzar actualización inmediata de todas las pestañas
+  setTimeout(() => {
+    try {
+      // Disparar eventos adicionales con delay para asegurar sincronización
+      window.dispatchEvent(new CustomEvent('forceRefreshAssignments', { 
+        detail: { 
+          action: 'bulk-import-completed', 
+          year: academicYear, 
+          students: createdStudents, 
+          teachers: createdTeachers,
+          timestamp: Date.now()
+        } 
+      }));
+      
+      // Forzar recarga de todas las vistas
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'smart-student-users',
+        newValue: JSON.stringify(LocalStorageManager.getUsers()),
+        storageArea: localStorage
+      }));
+      
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'smart-student-student-assignments',
+        newValue: JSON.stringify(LocalStorageManager.getStudentAssignments()),
+        storageArea: localStorage
+      }));
+      
+      console.log('🔄 [FORCE SYNC] Eventos de sincronización forzada disparados');
+    } catch (e) {
+      console.error('Error disparando eventos de sincronización:', e);
+    }
+  }, 500);
+
+  try { window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'active-year-updated', year: academicYear } })); } catch {}
+
+  toast({
         title: 'Carga masiva completada',
-        description: `Estudiantes: ${createdStudents}, Profesores: ${createdTeachers}, Admins: ${createdAdmins}. Asignaciones profesor: ${createdTeacherAssignments}. Errores: ${errors.length}`,
+        description: `Año: ${academicYear}. Estudiantes: ${createdStudents} (asignaciones auto: ${createdStudentAssignments}), Profesores: ${createdTeachers}, Admins: ${createdAdmins}. Asignaciones profesor: ${createdTeacherAssignments}. Errores: ${errors.length}`,
         variant: errors.length ? 'destructive' : 'default'
       });
 
@@ -1940,7 +2332,8 @@ export default function Configuration() {
         admins: createdAdmins,
         teachers: createdTeachers,
         students: createdStudents,
-  errors: errors.length,
+        errors: errors.length,
+        academicYear,
         errorMessages: errors,
         timestamp: new Date().toISOString()
       });
@@ -1963,13 +2356,97 @@ export default function Configuration() {
       setIsExcelProcessing(false);
       // limpiar input
       event.target.value = '';
+      
+      // Disparar eventos adicionales con delay para asegurar sincronización
+      setTimeout(() => {
+        console.log('🔔 DISPARANDO EVENTOS ADICIONALES POST-PROCESAMIENTO...');
+        try {
+          // Eventos primarios
+          window.dispatchEvent(new CustomEvent('forceRefreshAssignments', { 
+            detail: { 
+              action: 'post-excel-import', 
+              year: academicYear,
+              counts: { students: createdStudents, teachers: createdTeachers, studentAssignments: createdStudentAssignments, teacherAssignments: createdTeacherAssignments }
+            } 
+          }));
+          
+          window.dispatchEvent(new CustomEvent('usersUpdated', { 
+            detail: { 
+              action: 'delayed-post-excel-import', 
+              year: academicYear 
+            } 
+          }));
+          
+          // ✅ NUEVO: Eventos de storage simulados para forzar detección de cambios
+          window.dispatchEvent(new StorageEvent('storage', {
+            key: 'smart-student-users',
+            newValue: JSON.stringify(LocalStorageManager.getAllUsers() || []),
+            url: window.location.href
+          }));
+          
+          window.dispatchEvent(new StorageEvent('storage', {
+            key: 'smart-student-students',
+            newValue: JSON.stringify(LocalStorageManager.getStudents() || []),
+            url: window.location.href
+          }));
+          
+          window.dispatchEvent(new StorageEvent('storage', {
+            key: 'smart-student-teachers', 
+            newValue: JSON.stringify(LocalStorageManager.getTeachers() || []),
+            url: window.location.href
+          }));
+          
+          window.dispatchEvent(new StorageEvent('storage', {
+            key: 'smart-student-student-assignments',
+            newValue: JSON.stringify(LocalStorageManager.getStudentAssignments() || []),
+            url: window.location.href
+          }));
+          
+          window.dispatchEvent(new StorageEvent('storage', {
+            key: 'smart-student-teacher-assignments',
+            newValue: (function(){
+              try { return JSON.stringify(JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]') || []); } catch { return '[]'; }
+            })(),
+            url: window.location.href
+          }));
+          
+          console.log('✅ EVENTOS ADICIONALES DISPARADOS');
+        } catch (error) {
+          console.error('❌ ERROR EN EVENTOS ADICIONALES:', error);
+        }
+      }, 250);
+      
+      // ✅ SEGUNDO EVENTO DE RESPALDO con más delay
+      setTimeout(() => {
+        console.log('🔄 SEGUNDO EVENTO DE RESPALDO POST-PROCESAMIENTO...');
+        try {
+          window.dispatchEvent(new CustomEvent('assignmentsDataChanged', { 
+            detail: { 
+              source: 'bulk-excel-final-backup',
+              academicYear,
+              timestamp: Date.now(),
+              forced: true
+            } 
+          }));
+          
+          // Forzar un evento de cambio general
+          window.dispatchEvent(new CustomEvent('dataRefreshRequired', { 
+            detail: { 
+              reason: 'excel-import-completed',
+              year: academicYear 
+            } 
+          }));
+        } catch (error) {
+          console.error('❌ ERROR EN SEGUNDO EVENTO DE RESPALDO:', error);
+        }
+      }, 800);
     }
   };
 
   // ✅ NUEVA FUNCIÓN: Reparar usuarios existentes con campos faltantes
   const repairExistingUsers = () => {
     try {
-      const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = LocalStorageManager.getUsers();
       if (allUsers.length === 0) return;
 
       console.log('🔧 [REPARACIÓN] Iniciando reparación de usuarios existentes...');
@@ -2039,7 +2516,7 @@ export default function Configuration() {
       });
 
       if (repairedCount > 0) {
-        localStorage.setItem('smart-student-users', JSON.stringify(repairedUsers));
+  LocalStorageManager.setUsers(repairedUsers);
         
         toast({
           title: translate('configUsersRepairedTitle') || 'Usuarios reparados',
@@ -2068,8 +2545,13 @@ export default function Configuration() {
       localStorage.removeItem('smart-student-sections');
       localStorage.removeItem('smart-student-subjects');
       localStorage.removeItem('smart-student-students');
+  // V2 compacta de estudiantes
+  try { localStorage.removeItem('smart-student-students-v2'); } catch {}
       localStorage.removeItem('smart-student-teachers');
-      localStorage.removeItem('smart-student-assignments');
+  localStorage.removeItem('smart-student-assignments');
+  // V2 compacta y V1 de asignaciones de estudiantes (para evitar que aparezcan años antiguos)
+  try { localStorage.removeItem('smart-student-student-assignments'); } catch {}
+  try { localStorage.removeItem('smart-student-student-assignments-v2'); } catch {}
       localStorage.removeItem('smart-student-config');
 
       // Clear additional data (nuevo)
@@ -2078,7 +2560,9 @@ export default function Configuration() {
   localStorage.removeItem('smart-student-communications');
 
       // Also clear legacy data
-      localStorage.removeItem('smart-student-users');
+  try { localStorage.removeItem('smart-student-users'); } catch {}
+  // V2 compacta de usuarios (para no conservar años previos)
+  try { localStorage.removeItem('smart-student-users-v2'); } catch {}
       localStorage.removeItem('smart-student-tasks');
       localStorage.removeItem('smart-student-task-notifications');
       localStorage.removeItem('smart-student-task-comments');
@@ -2108,6 +2592,11 @@ export default function Configuration() {
           }
         }
         keysToRemove.forEach(k => localStorage.removeItem(k));
+  // Establecer año base 2025 tras el reset
+  const BASE_YEAR = 2025;
+  const defaultCfg = { showWeekends: true, holidays: [], summer: {}, winter: {} };
+  localStorage.setItem(`admin-calendar-${BASE_YEAR}`, JSON.stringify(defaultCfg));
+  localStorage.setItem('admin-last-bulk-year', String(BASE_YEAR));
       } catch (e) {
         console.warn('No se pudieron limpiar las configuraciones del calendario admin:', e);
       }
@@ -2153,14 +2642,14 @@ export default function Configuration() {
       let updatedCount = 0;
 
       // Update main users array with new passwords
-      const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = LocalStorageManager.getUsers();
       const updatedUsers = allUsers.map((user: any) => {
         const newPassword = UsernameGenerator.generateRandomPassword(config.defaultPasswordLength);
         updatedCount++;
         return { ...user, password: newPassword };
       });
 
-      localStorage.setItem('smart-student-users', JSON.stringify(updatedUsers));
+  LocalStorageManager.setUsers(updatedUsers);
 
       toast({
         title: translate('configPasswordsRegeneratedTitle') || 'Contraseñas regeneradas',
@@ -2279,7 +2768,8 @@ export default function Configuration() {
           uniqueCode: EducationCodeGenerator.generateStudentCode(),
           role: 'student',
           courseId: createUserFormData.courseId,
-          sectionId: createUserFormData.section
+          sectionId: createUserFormData.section,
+          academicYear: year
         };
 
         const students = LocalStorageManager.getStudents();
@@ -2292,11 +2782,16 @@ export default function Configuration() {
           uniqueCode: EducationCodeGenerator.generateTeacherCode(),
           role: 'teacher',
           assignedSections: [],
-          selectedSubjects: createUserFormData.selectedSubjects
+          selectedSubjects: createUserFormData.selectedSubjects,
+          academicYear: year
         };
 
         const teachers = LocalStorageManager.getTeachers();
-        const updatedTeachers = [...teachers, newTeacher];
+        // Al agregar un profesor del año actual, preservar profesores de otros años
+        const updatedTeachers = [
+          ...teachers.filter((t:any)=> (typeof t?.academicYear === 'number' ? t.academicYear : (t?.createdAt ? new Date(t.createdAt).getFullYear() : undefined)) !== year),
+          newTeacher
+        ];
         LocalStorageManager.setTeachers(updatedTeachers);
 
       } else if (createUserFormData.role === 'admin') {
@@ -2306,7 +2801,8 @@ export default function Configuration() {
           role: 'admin',
           displayName: createUserFormData.name.trim(),
           activeCourses: [],
-          password: password
+          password: password,
+          academicYear: year
         };
 
         const administrators = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
@@ -2315,7 +2811,7 @@ export default function Configuration() {
       }
 
       // Save to main users array
-      const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = LocalStorageManager.getUsers();
       console.log('🔍 [USUARIO DEBUG] Usuarios antes de agregar:', allUsers.length);
       
       // Preparar datos específicos según el rol
@@ -2370,6 +2866,7 @@ export default function Configuration() {
       // ✅ GARANTIZAR que siempre tengamos todos los campos mínimos necesarios
       const newUserForMain = {
         ...baseUser,
+  academicYear: year,
         activeCourses: courseNames, // ✅ Siempre definido como array
         ...additionalData
       };
@@ -2394,7 +2891,7 @@ export default function Configuration() {
       console.log('🔍 [USUARIO DEBUG] Usuario a agregar:', newUserForMain);
       
       const updatedAllUsers = [...allUsers, newUserForMain];
-      localStorage.setItem('smart-student-users', JSON.stringify(updatedAllUsers));
+  LocalStorageManager.setUsers(updatedAllUsers);
       
       // Disparar eventos de sincronización global
       try {
@@ -2404,7 +2901,7 @@ export default function Configuration() {
         }
       } catch {}
 
-      console.log('✅ [USUARIO DEBUG] Usuario guardado en smart-student-users');
+  console.log('✅ [USUARIO DEBUG] Usuario guardado (LocalStorageManager.setUsers)');
       console.log('📊 [USUARIO DEBUG] Total usuarios ahora:', updatedAllUsers.length);
 
       // Show success message with credentials if auto-generated
@@ -2483,6 +2980,7 @@ export default function Configuration() {
     }
   };
 
+  // Recalcular stats al cambiar statsRefreshKey para forzar render
   const stats = getSystemStatistics();
 
   return (
@@ -2497,6 +2995,31 @@ export default function Configuration() {
           <p className="text-muted-foreground">
             {translate('configSystemSubtitle') || 'Administra la configuración y mantén el sistema'}
           </p>
+        </div>
+        {/* Selector de Año Académico a la derecha + Exportar */}
+        <div className="flex flex-wrap gap-2 items-center">
+          <div className="flex items-center gap-2 mr-2">
+            <Label className="text-sm" htmlFor="year-select-config">{translate('calendarYear') || 'Año'}</Label>
+            <Select value={String(year)} onValueChange={(v) => setYear(parseInt(v, 10))}>
+              <SelectTrigger id="year-select-config" className="w-[110px]">
+                <SelectValue placeholder={String(year)} />
+              </SelectTrigger>
+              <SelectContent>
+                {calendarYears.map((y) => (
+                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
+            variant="outline"
+            onClick={handleExportYearData}
+            className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+            title={t('exportThisYear', 'Exportar datos del año actual')}
+          >
+            <Download className="w-4 h-4 mr-2" />
+            {t('export', 'Exportar')}
+          </Button>
         </div>
       </div>
 
@@ -2872,18 +3395,32 @@ export default function Configuration() {
             {/* Cierre primera fila */}
           </div>
 
-          {/* Segunda fila: Carga masiva + Reiniciar (3 columnas) */}
+          {/* Segunda fila: Carga masiva + Profesores por año + Reiniciar */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-6">
 
-            {/* Carga masiva por Excel */}
+            {/* Carga masiva por Excel (Estudiantes principalmente) */}
             <div className="p-4 border border-purple-200 rounded-lg flex flex-col">
               <h4 className="font-medium mb-2 flex items-center">
                 <Upload className="w-4 h-4 mr-2 text-purple-500" />
-                {translate('configBulkExcelTitle') || 'Bulk upload by Excel'}
+                {translate('configBulkExcelTitle') || 'Estudiantes por Año (Excel)'}
               </h4>
               <p className="text-sm text-muted-foreground mb-3 text-justify">
-                {translate('configBulkExcelDesc') || 'Download the template, fill in the users and upload it to create students, teachers, and administrators with basic assignments. If the "subjects" field is empty for a student, they will be enabled for all subjects in the course. For teachers, use subject abbreviations (e.g., MAT, LEN, HIST).'}
+                {translate('configBulkExcelDesc') || 'Carga anual de estudiantes con asignaciones automáticas. También admite profesores y admins. Si "subjects" está vacío para un estudiante, se habilita para todas las materias del curso.'}
               </p>
+              {/* Selector de Año Académico */}
+              <div className="mb-3 grid grid-cols-2 gap-2 items-end">
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="text-sm opacity-80 block mb-1">{translate('calendarYear') || 'Año'}</label>
+                  <input
+                    type="number"
+                    value={bulkYear}
+                    onChange={(e) => setBulkYear(parseInt(e.target.value || String(new Date().getFullYear()), 10))}
+                    className="w-full border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+                    min={2000}
+                    max={2100}
+                  />
+                </div>
+              </div>
               {/* Pasos sugeridos para evitar errores en la carga */}
               <ol className="text-sm list-decimal ml-5 mb-3 text-muted-foreground">
                 <li>{translate('configBulkExcelStep1') || 'Create courses'}</li>
@@ -2930,6 +3467,20 @@ export default function Configuration() {
               <p className="text-sm text-muted-foreground mb-3 text-justify">
                 {translate('configBulkTeacherAssignmentsDesc') || 'Upload an Excel to assign teachers to courses/sections and subjects. If you leave “section” empty, it will apply to all sections in the course.'}
               </p>
+              {/* Selector de Año Académico */}
+              <div className="mb-3 grid grid-cols-2 gap-2 items-end">
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="text-sm opacity-80 block mb-1">{translate('calendarYear') || 'Año'}</label>
+                  <input
+                    type="number"
+                    value={bulkYear}
+                    onChange={(e) => setBulkYear(parseInt(e.target.value || String(new Date().getFullYear()), 10))}
+                    className="w-full border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+                    min={2000}
+                    max={2100}
+                  />
+                </div>
+              </div>
               <ol className="text-sm list-decimal ml-5 mb-3 text-muted-foreground">
                 <li>{translate('configBulkTeacherAssignmentsStep1') || 'Make sure courses and sections are created'}</li>
                 <li>{translate('configBulkTeacherAssignmentsStep2') || 'Teachers must exist in the system'}</li>
@@ -3160,6 +3711,7 @@ export default function Configuration() {
           <div className="space-y-3">
             {excelImportSummary && (
               <div className="text-sm space-y-1">
+                <div>Año: <span className="font-semibold">{excelImportSummary.academicYear ?? year}</span></div>
                 <div>{translate('configAdmins') || 'Admins'}: <span className="font-semibold">{excelImportSummary.admins}</span></div>
                 <div>{translate('configTeachers') || 'Teachers'}: <span className="font-semibold">{excelImportSummary.teachers}</span></div>
                 <div>{translate('configStudents') || 'Students'}: <span className="font-semibold">{excelImportSummary.students}</span></div>
@@ -3249,7 +3801,7 @@ export default function Configuration() {
       </Card>
   </div>
 
-  {/* Todos los Usuarios del Sistema (ubicado al final) */}
+  {/* Usuarios del Sistema (ubicado al final) */}
       <UserManagementSection 
         showCreateUserDialog={showCreateUserDialog}
         setShowCreateUserDialog={setShowCreateUserDialog}
@@ -3263,6 +3815,7 @@ export default function Configuration() {
         availableSections={availableSections}
         availableSubjects={availableSubjects}
         refreshUsers={refreshUsers}
+        activeYear={year}
       />
     </div>
   );
@@ -3281,7 +3834,8 @@ function UserManagementSection({
   availableCourses,
   availableSections,
   availableSubjects,
-  refreshUsers
+  refreshUsers,
+  activeYear
 }: {
   showCreateUserDialog: boolean;
   setShowCreateUserDialog: (value: boolean) => void;
@@ -3295,6 +3849,7 @@ function UserManagementSection({
   availableSections: any[];
   availableSubjects: any[];
   refreshUsers: number;
+  activeYear: number;
 }) {
   const { toast } = useToast();
   const { translate } = useLanguage();
@@ -3302,10 +3857,13 @@ function UserManagementSection({
   const [filteredUsers, setFilteredUsers] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterRole, setFilterRole] = useState('all');
+  // Filtro por año activo siempre habilitado (se oculta el switch en UI)
+  const [onlyActiveYear] = useState(true);
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [editingUser, setEditingUser] = useState<any>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [userToDelete, setUserToDelete] = useState<any>(null);
+  const MAX_DEFAULT_USERS = 100;
 
   useEffect(() => {
     loadAllUsers();
@@ -3313,13 +3871,13 @@ function UserManagementSection({
 
   useEffect(() => {
     filterUsers();
-  }, [allUsers, searchTerm, filterRole]);
+  }, [allUsers, searchTerm, filterRole, onlyActiveYear, activeYear]);
 
   const loadAllUsers = () => {
     try {
       const students = LocalStorageManager.getStudents();
       const teachers = LocalStorageManager.getTeachers();
-      const mainUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const mainUsers = LocalStorageManager.getUsers();
       
       // Create a comprehensive user list
       const userMap = new Map();
@@ -3337,7 +3895,10 @@ function UserManagementSection({
             type: 'admin',
             password: user.password || 'N/A',
             createdAt: user.createdAt || new Date(),
-            isActive: user.isActive !== undefined ? user.isActive : true
+            isActive: user.isActive !== undefined ? user.isActive : true,
+            academicYear: typeof user?.academicYear === 'number' 
+              ? user.academicYear 
+              : (user?.createdAt ? new Date(user.createdAt).getFullYear() : activeYear)
           });
         }
       });
@@ -3358,7 +3919,10 @@ function UserManagementSection({
             courseId: student.courseId || '',
             sectionId: student.sectionId || '',
             createdAt: student.createdAt || new Date(),
-            isActive: student.isActive !== undefined ? student.isActive : true
+            isActive: student.isActive !== undefined ? student.isActive : true,
+            academicYear: typeof student?.academicYear === 'number' 
+              ? student.academicYear 
+              : (student?.createdAt ? new Date(student.createdAt).getFullYear() : activeYear)
           });
         }
       });
@@ -3379,7 +3943,10 @@ function UserManagementSection({
             selectedSubjects: teacher.selectedSubjects || [],
             assignedSections: teacher.assignedSections || [],
             createdAt: teacher.createdAt || new Date(),
-            isActive: teacher.isActive !== undefined ? teacher.isActive : true
+            isActive: teacher.isActive !== undefined ? teacher.isActive : true,
+            academicYear: typeof teacher?.academicYear === 'number' 
+              ? teacher.academicYear 
+              : (teacher?.createdAt ? new Date(teacher.createdAt).getFullYear() : activeYear)
           });
         }
       });
@@ -3401,18 +3968,37 @@ function UserManagementSection({
   };
 
   const filterUsers = () => {
+    const term = searchTerm.trim().toLowerCase();
     let filtered = allUsers;
 
-    if (searchTerm.trim()) {
-      filtered = filtered.filter(user => 
-        user.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        user.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        user.email?.toLowerCase().includes(searchTerm.toLowerCase())
-      );
+    // Helper: check year membership
+    const inYear = (u: any) => {
+      const y = typeof u?.academicYear === 'number' 
+        ? u.academicYear 
+        : (u?.createdAt ? new Date(u.createdAt).getFullYear() : undefined);
+      return y === activeYear;
+    };
+
+    if (!term) {
+      // Vista por defecto: opcionalmente restringir al año activo
+      if (onlyActiveYear) {
+        filtered = filtered.filter(inYear);
+      }
+      if (filterRole !== 'all') {
+        filtered = filtered.filter(u => u.type === filterRole);
+      }
+      setFilteredUsers(filtered.slice(0, MAX_DEFAULT_USERS));
+      return;
     }
 
+    // When searching: require year match + term match
+    filtered = filtered.filter(u => inYear(u) && (
+      (u.name || '').toLowerCase().includes(term) ||
+      (u.username || '').toLowerCase().includes(term)
+    ));
+
     if (filterRole !== 'all') {
-      filtered = filtered.filter(user => user.type === filterRole);
+      filtered = filtered.filter(u => u.type === filterRole);
     }
 
     setFilteredUsers(filtered);
@@ -3442,9 +4028,9 @@ function UserManagementSection({
       }
 
       // Remove from main users
-      const mainUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const mainUsers = LocalStorageManager.getUsers();
       const updatedMainUsers = mainUsers.filter((u: any) => u.username !== userToDelete.username);
-      localStorage.setItem('smart-student-users', JSON.stringify(updatedMainUsers));
+  LocalStorageManager.setUsers(updatedMainUsers);
 
       // Notificar eliminación
       try {
@@ -3488,10 +4074,10 @@ function UserManagementSection({
           <div>
             <CardTitle className="flex items-center">
               <Users className="w-5 h-5 mr-2" />
-              {translate('configAllUsersTitle') || 'Panel de Usuarios del Sistema'}
+              {translate('configAllUsersTitle') || 'Usuarios del Sistema'}
             </CardTitle>
             <p className="text-sm text-muted-foreground">
-              {translate('configAllUsersDesc') || 'Gestiona y administra todos los usuarios registrados en el sistema'}
+              {translate('configAllUsersDesc') || 'Por defecto se muestran 100 usuarios de todos los tipos. Para buscar, selecciona un año e ingresa nombre o usuario.'}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -3850,7 +4436,7 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
       }
 
       // Update in main users if password changed
-      const mainUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const mainUsers = LocalStorageManager.getUsers();
       const updatedMainUsers = mainUsers.map((u: any) => 
         u.username === user.username 
           ? { 
@@ -3863,7 +4449,7 @@ function EditUserForm({ user, onClose, onUserUpdated, getRoleColor, getRoleIcon 
             }
           : u
       );
-      localStorage.setItem('smart-student-users', JSON.stringify(updatedMainUsers));
+  LocalStorageManager.setUsers(updatedMainUsers);
 
       // Eventos de actualización para sincronizar otras vistas
       try {

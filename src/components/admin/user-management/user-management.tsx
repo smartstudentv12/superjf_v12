@@ -82,6 +82,20 @@ export default function UserManagement() {
   const [courses, setCourses] = useState<any[]>([]);
   const [sections, setSections] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  // Año académico activo y años disponibles
+  const [year, setYear] = useState<number>(new Date().getFullYear());
+  const [calendarYears, setCalendarYears] = useState<number[]>([]);
+  
+  // Helper ESTRICTO: pertenece solo si academicYear === año seleccionado
+  const isInYear = (obj: any, y: number) => {
+    if (!obj) return false;
+    if (typeof obj.academicYear === 'number') return obj.academicYear === y;
+    if (typeof (obj as any).academicYear === 'string') {
+      const n = parseInt((obj as any).academicYear, 10);
+      return !Number.isNaN(n) && n === y;
+    }
+    return false;
+  };
   
   // Form states
   const [showUserDialog, setShowUserDialog] = useState(false);
@@ -112,6 +126,57 @@ export default function UserManagement() {
   // Load data on component mount
   useEffect(() => {
     loadData();
+  }, []);
+
+  // Cargar/persistir año y recolectar años de calendario
+  useEffect(() => {
+    try {
+      const last = localStorage.getItem('admin-last-bulk-year');
+      const y = last ? parseInt(last, 10) : NaN;
+      if (!Number.isNaN(y)) setYear(y);
+    } catch {}
+    const loadCalendarYears = () => {
+      try {
+        const years: number[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('admin-calendar-')) {
+            const y = parseInt(k.replace('admin-calendar-', ''), 10);
+            if (!Number.isNaN(y) && !years.includes(y)) years.push(y);
+          }
+        }
+        if (!years.includes(new Date().getFullYear())) years.push(new Date().getFullYear());
+        years.sort((a, b) => b - a);
+        setCalendarYears(years);
+      } catch {}
+    };
+    loadCalendarYears();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key && e.key.startsWith('admin-calendar-')) loadCalendarYears();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem('admin-last-bulk-year', String(year)); } catch {}
+  }, [year]);
+
+  // Ajustar año activo al cambiar admin-last-bulk-year desde otras pestañas
+  useEffect(() => {
+    const handler = (e: StorageEvent | CustomEvent) => {
+      try {
+        const last = localStorage.getItem('admin-last-bulk-year');
+        const y = last ? parseInt(last, 10) : NaN;
+        if (!Number.isNaN(y)) setYear(y);
+      } catch {}
+    };
+    window.addEventListener('storage', handler as any);
+    window.addEventListener('usersUpdated', handler as any);
+    return () => {
+      window.removeEventListener('storage', handler as any);
+      window.removeEventListener('usersUpdated', handler as any);
+    };
   }, []);
 
   // Listen for changes in teacher assignments to refresh data automatically
@@ -145,14 +210,15 @@ export default function UserManagement() {
 
   const loadData = () => {
     try {
-      const studentsData = LocalStorageManager.getStudents();
-      const teachersData = LocalStorageManager.getTeachers();
+  const studentsData = LocalStorageManager.getStudents();
+  const teachersStore = LocalStorageManager.getTeachers();
       const coursesData = LocalStorageManager.getCourses();
       const sectionsData = LocalStorageManager.getSections();
+  const usersAll = LocalStorageManager.getUsers();
       
       // Load administrators from dedicated storage and main users array
       const adminsFromStorage = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
-      const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = LocalStorageManager.getUsers();
       const adminsFromUsers = allUsers.filter((user: any) => user.role === 'admin');
       
       // Combine and deduplicate administrators
@@ -179,9 +245,42 @@ export default function UserManagement() {
         localStorage.setItem('smart-student-administrators', JSON.stringify(migratedAdmins));
       }
 
-      setStudents(studentsData);
-      setTeachers(teachersData);
-      setAdministrators(migratedAdmins);
+  setStudents(studentsData);
+      // Unificar profesores: store + usuarios (role=teacher) con año explícito
+      const teachersFromUsers = (usersAll || [])
+        .filter((u: any) => String(u.role || '').toLowerCase() === 'teacher')
+        .map((u: any) => {
+          const y = typeof u?.academicYear === 'number'
+            ? u.academicYear
+            : (typeof u?.academicYear === 'string' ? parseInt(u.academicYear, 10) : undefined);
+          return {
+            id: u.id,
+            uniqueCode: (u as any).uniqueCode || 'TCH-' + Math.random().toString(36).slice(2,7).toUpperCase(),
+            username: u.username,
+            name: u.displayName || u.name || u.username,
+            email: u.email || '',
+            rut: (u as any).rut,
+            role: 'teacher',
+            isActive: u.isActive !== false,
+            academicYear: y,
+            assignedSections: Array.isArray((u as any).assignedSections) ? (u as any).assignedSections : [],
+            selectedSubjects: Array.isArray((u as any).selectedSubjects) ? (u as any).selectedSubjects : []
+          } as any;
+        });
+      const teachersUnionAll = [...(teachersStore || []), ...teachersFromUsers];
+      // Deduplicar por username+year, preferir el más actualizado
+      const dedup = new Map<string, any>();
+      for (const t of teachersUnionAll) {
+        const y = typeof t?.academicYear === 'number' ? t.academicYear : (typeof (t as any)?.academicYear === 'string' ? parseInt((t as any).academicYear, 10) : undefined);
+        const key = `${String(t?.username || t?.id || '').toLowerCase()}|${y ?? ''}`;
+        const prev = dedup.get(key);
+        const prevTime = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+        const curTime = (t as any)?.updatedAt ? new Date((t as any).updatedAt).getTime() : 1;
+        if (!prev || curTime >= prevTime) dedup.set(key, t);
+      }
+      const teachersMerged = Array.from(dedup.values());
+      setTeachers(teachersMerged);
+  setAdministrators(migratedAdmins);
       setCourses(coursesData);
       setSections(sectionsData);
 
@@ -203,7 +302,7 @@ export default function UserManagement() {
 
   // Garantiza que exista un registro en smart-student-student-assignments por cada estudiante con courseId+sectionId
   const ensureStudentAssignmentsConsistency = (studentsList: Student[]) => {
-    const existing: any[] = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
+  const existing: any[] = LocalStorageManager.getStudentAssignments();
     const keySet = new Set(existing.map(a => `${a.studentId}:${a.sectionId}`));
     const toAdd: any[] = [];
 
@@ -216,6 +315,7 @@ export default function UserManagement() {
           studentId: s.id,
           courseId: s.courseId,
           sectionId: s.sectionId,
+          academicYear: (typeof (s as any).academicYear === 'number') ? (s as any).academicYear : (s?.createdAt ? new Date(s.createdAt).getFullYear() : undefined),
           isActive: true,
           assignedAt: new Date().toISOString(),
           source: 'user-management-auto'
@@ -226,7 +326,40 @@ export default function UserManagement() {
 
     if (toAdd.length > 0) {
       const next = [...existing, ...toAdd];
-      localStorage.setItem('smart-student-student-assignments', JSON.stringify(next));
+      // Guardado seguro y compacto
+      try {
+        const dedup = (() => {
+          const map = new Map<string, any>();
+          for (const a of next) {
+            if (!a || !a.studentId || !a.sectionId) continue;
+            const y = typeof a?.academicYear === 'number' ? a.academicYear : (a?.assignedAt ? new Date(a.assignedAt).getFullYear() : undefined);
+            const key = `${a.studentId}|${a.sectionId}|${y ?? ''}`;
+            const prev = map.get(key);
+            if (!prev) { map.set(key, a); continue; }
+            const prevTime = new Date(prev.assignedAt || prev.createdAt || 0).getTime();
+            const curTime = new Date(a.assignedAt || a.createdAt || 0).getTime();
+            if (curTime >= prevTime) map.set(key, a);
+          }
+          return Array.from(map.values());
+        })();
+        const compact = dedup.map(a => ({
+          id: a.id,
+          studentId: a.studentId,
+          courseId: a.courseId,
+          sectionId: a.sectionId,
+          academicYear: a.academicYear,
+          isActive: a.isActive !== false,
+          assignedAt: a.assignedAt || new Date().toISOString(),
+          source: a.source || 'auto'
+        }));
+        try {
+          LocalStorageManager.setStudentAssignments(compact);
+        } catch (e) {
+          console.error('[ensureStudentAssignmentsConsistency] Error al guardar asignaciones:', e);
+        }
+      } catch (err: any) {
+        console.error('[ensureStudentAssignmentsConsistency] Error guardando asignaciones compactadas:', err);
+      }
       // Recalcular contadores de secciones si la automatización está disponible
       try {
         const result = EducationAutomation.recalculateSectionCounts?.(translate);
@@ -405,6 +538,7 @@ export default function UserManagement() {
   rut: userForm.rut.trim(),
       role: userForm.role,
       isActive: true,
+  academicYear: year,
       createdAt: new Date(),
       updatedAt: new Date()
     };
@@ -443,9 +577,11 @@ export default function UserManagement() {
         selectedSubjects: [...selectedSubjects]
       };
 
-      const updatedTeachers = [...teachers, newTeacher];
-      setTeachers(updatedTeachers);
-      LocalStorageManager.setTeachers(updatedTeachers);
+  const updatedTeachers = [...teachers, newTeacher];
+  setTeachers(updatedTeachers);
+  LocalStorageManager.setTeachers(updatedTeachers);
+  // Notificar a Asignaciones que hay profesores nuevos para el año activo
+  try { window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'teachers-changed', year } })); } catch {}
     } else if (userForm.role === 'admin') {
       const newAdmin = {
         ...baseUser,
@@ -462,13 +598,13 @@ export default function UserManagement() {
     }
 
     // Also save to main users array (for backward compatibility)
-    const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = LocalStorageManager.getUsers();
     const newUserForMain = {
       ...baseUser,
       password: userForm.password // In a real app, this should be hashed
     };
     const updatedAllUsers = [...allUsers, newUserForMain];
-    localStorage.setItem('smart-student-users', JSON.stringify(updatedAllUsers));
+  LocalStorageManager.setUsers(updatedAllUsers);
 
     // 🔄 Disparar evento de sincronización para estudiantes específicos
     window.dispatchEvent(new CustomEvent('usersUpdated', {
@@ -567,8 +703,10 @@ export default function UserManagement() {
       const updatedTeachers = teachers.map(t => 
         t.id === editingUser.id ? teacherData : t
       );
-      setTeachers(updatedTeachers);
-      LocalStorageManager.setTeachers(updatedTeachers);
+  setTeachers(updatedTeachers);
+  LocalStorageManager.setTeachers(updatedTeachers);
+  // Notificar a Asignaciones que hay actualización de profesores
+  try { window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'teachers-changed', year } })); } catch {}
     } else if (editingUser.role === 'admin') {
       // Update administrator data
       const adminData = {
@@ -583,13 +721,13 @@ export default function UserManagement() {
     }
 
     // Update main users array
-    const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = LocalStorageManager.getUsers();
     const updatedAllUsers = allUsers.map((u: any) => 
       u.username === editingUser.username 
         ? { ...u, ...updatedUserData }
         : u
     );
-    localStorage.setItem('smart-student-users', JSON.stringify(updatedAllUsers));
+  LocalStorageManager.setUsers(updatedAllUsers);
 
     // 🔄 Disparar evento de sincronización para estudiantes específicos
     window.dispatchEvent(new CustomEvent('usersUpdated', {
@@ -653,9 +791,9 @@ export default function UserManagement() {
       }
 
       // Remove from main users array
-      const allUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const allUsers = LocalStorageManager.getUsers();
       const updatedAllUsers = allUsers.filter((u: any) => u.username !== user.username);
-      localStorage.setItem('smart-student-users', JSON.stringify(updatedAllUsers));
+  LocalStorageManager.setUsers(updatedAllUsers);
 
       // 🔄 Disparar evento de sincronización para estudiantes específicos
       window.dispatchEvent(new CustomEvent('usersUpdated', {
@@ -826,10 +964,31 @@ export default function UserManagement() {
           </p>
         </div>
         
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 items-center">
+          {/* Selector de Año Académico a la derecha */}
+          <div className="flex items-center gap-2 mr-2">
+            <Label className="text-sm" htmlFor="year-select-um">{translate('calendarYear') || 'Año'}</Label>
+            <Select
+              value={String(year)}
+              onValueChange={(v) => {
+                const y = parseInt(v, 10);
+                setYear(!Number.isNaN(y) ? y : new Date().getFullYear());
+              }}
+            >
+              <SelectTrigger id="year-select-um" className="w-[110px]">
+                <SelectValue placeholder={String(year)} />
+              </SelectTrigger>
+              <SelectContent>
+                {calendarYears.map((y) => (
+                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
           <Button 
             onClick={() => { resetForm(); setUserForm(prev => ({ ...prev, role: 'student' })); setShowUserDialog(true); }}
-            className="bg-blue-500 hover:bg-blue-600"
+            className="bg-blue-500 hover:bg-blue-600 dark:bg-white dark:text-black dark:hover:bg-white/90"
           >
             <UserPlus className="w-4 h-4 mr-2" />
             {translate('userManagementNewUser') || 'Nuevo Usuario'}
@@ -875,6 +1034,12 @@ export default function UserManagement() {
       </div>
 
       {/* Statistics Cards */}
+      {(() => {
+        // Listas filtradas por año
+        const filteredStudents = students.filter(s => isInYear(s as any, year));
+        const filteredTeachers = teachers.filter(t => isInYear(t as any, year));
+        const filteredAdmins = administrators.filter(a => isInYear(a as any, year));
+        return (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card>
           <CardHeader className="pb-2">
@@ -884,9 +1049,9 @@ export default function UserManagement() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{students.length}</div>
+            <div className="text-2xl font-bold">{filteredStudents.length}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {students.filter(s => s.isActive).length} {translate('userManagementActive') || 'activos'}
+              {filteredStudents.filter(s => s.isActive).length} {translate('userManagementActive') || 'activos'}
             </div>
           </CardContent>
         </Card>
@@ -899,9 +1064,9 @@ export default function UserManagement() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{teachers.length}</div>
+            <div className="text-2xl font-bold">{filteredTeachers.length}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {teachers.filter(t => t.isActive).length} {translate('userManagementActive') || 'activos'}
+              {filteredTeachers.filter(t => t.isActive).length} {translate('userManagementActive') || 'activos'}
             </div>
           </CardContent>
         </Card>
@@ -914,9 +1079,9 @@ export default function UserManagement() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{administrators.length}</div>
+            <div className="text-2xl font-bold">{filteredAdmins.length}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {administrators.filter(a => a.isActive !== false).length} {translate('userManagementActive') || 'activos'}
+              {filteredAdmins.filter(a => a.isActive !== false).length} {translate('userManagementActive') || 'activos'}
             </div>
           </CardContent>
         </Card>
@@ -928,31 +1093,33 @@ export default function UserManagement() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{students.length + teachers.length + administrators.length}</div>
+            <div className="text-2xl font-bold">{filteredStudents.length + filteredTeachers.length + filteredAdmins.length}</div>
             <div className="text-xs text-muted-foreground mt-1">
               {translate('userManagementInTheSystem') || 'En el sistema'}
             </div>
           </CardContent>
         </Card>
       </div>
+        );
+      })()}
 
       {/* Students Table */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center">
             <GraduationCap className="w-5 h-5 mr-2" />
-            {translate('userManagementStudents') || 'Estudiantes'} ({students.length})
+            {translate('userManagementStudents') || 'Estudiantes'} ({students.filter(s => isInYear(s as any, year)).length})
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {students.length === 0 ? (
+      {students.filter(s => isInYear(s as any, year)).length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
               <GraduationCap className="w-12 h-12 mx-auto mb-4 opacity-50" />
               <p>{translate('userManagementNoStudentsRegistered') || 'No hay estudiantes registrados'}</p>
             </div>
           ) : (
             <div className="space-y-2">
-              {students.map(student => {
+        {students.filter(s => isInYear(s as any, year)).map(student => {
                 const { courseName, sectionName } = getCourseAndSectionName(student);
                 
                 return (
@@ -1021,18 +1188,18 @@ export default function UserManagement() {
         <CardHeader>
           <CardTitle className="flex items-center">
             <Users className="w-5 h-5 mr-2" />
-            {translate('userManagementTeachers') || 'Profesores'} ({teachers.length})
+            {translate('userManagementTeachers') || 'Profesores'} ({teachers.filter(t => isInYear(t as any, year)).length})
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {teachers.length === 0 ? (
+      {teachers.filter(t => isInYear(t as any, year)).length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
               <Users className="w-12 h-12 mx-auto mb-4 opacity-50" />
               <p>{translate('userManagementNoTeachersRegistered') || 'No hay profesores registrados'}</p>
             </div>
           ) : (
             <div className="space-y-2">
-              {teachers.map(teacher => {
+        {teachers.filter(t => isInYear(t as any, year)).map(teacher => {
                 const teacherInfo = getTeacherCourseInfo(teacher);
                 return (
                 <div
@@ -1167,18 +1334,18 @@ export default function UserManagement() {
         <CardHeader>
           <CardTitle className="flex items-center">
             <Shield className="w-5 h-5 mr-2" />
-            {translate('userManagementAdministrators') || 'Administradores'} ({administrators.length})
+            {translate('userManagementAdministrators') || 'Administradores'} ({administrators.filter(a => isInYear(a as any, year)).length})
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {administrators.length === 0 ? (
+      {administrators.filter(a => isInYear(a as any, year)).length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
               <Shield className="w-12 h-12 mx-auto mb-4 opacity-50" />
               <p>{translate('userManagementNoAdministratorsRegistered') || 'No hay administradores registrados'}</p>
             </div>
           ) : (
             <div className="space-y-2">
-              {administrators.map(admin => (
+        {administrators.filter(a => isInYear(a as any, year)).map(admin => (
                 <div
                   key={admin.id}
                   className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50"

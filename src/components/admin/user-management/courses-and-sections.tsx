@@ -30,10 +30,31 @@ import { getAllCourses } from '@/lib/books-data';
 export default function CoursesAndSections() {
   const { toast } = useToast();
   const { translate } = useLanguage();
+  // Helper de traducción: si translate devuelve la clave, usar fallback
+  const t = (key: string, fallback: string) => {
+    try {
+      const v = translate(key);
+      return v && v !== key ? v : fallback;
+    } catch {
+      return fallback;
+    }
+  };
   const [courses, setCourses] = useState<Course[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  // Año académico activo y años disponibles en el sistema
+  // No forzar 2025 como base absoluta; usar último año usado o actual
+  const DEFAULT_START_YEAR = (()=>{
+    // Si hay un reset reciente, admin-last-bulk-year quedará en 2025
+    const last = typeof window !== 'undefined' ? localStorage.getItem('admin-last-bulk-year') : null;
+    const y = last ? parseInt(last, 10) : NaN;
+    return !Number.isNaN(y) ? y : 2025;
+  })();
+  const [year, setYear] = useState<number>(DEFAULT_START_YEAR);
+  const [calendarYears, setCalendarYears] = useState<number[]>([]);
+  const [showAddYearDialog, setShowAddYearDialog] = useState(false);
+  const [newYearInput, setNewYearInput] = useState<string>('');
   
   // Form states
   const [showCourseDialog, setShowCourseDialog] = useState(false);
@@ -57,6 +78,106 @@ export default function CoursesAndSections() {
   // Load data on component mount
   useEffect(() => {
     loadData();
+    // Cargar año seleccionado y años disponibles
+    try {
+      const last = localStorage.getItem('admin-last-bulk-year');
+      const y = last ? parseInt(last, 10) : NaN;
+      if (!Number.isNaN(y)) setYear(y);
+    } catch {}
+    const loadCalendarYears = () => {
+      try {
+  const years: number[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('admin-calendar-')) {
+            const y = parseInt(k.replace('admin-calendar-', ''), 10);
+            if (!Number.isNaN(y) && !years.includes(y)) years.push(y);
+          }
+        }
+        // Unir con años presentes en datos (cursos, secciones, estudiantes y profesores)
+        try {
+          const dataYears = new Set<number>();
+          const addFrom = (arr: any[]) => (arr || []).forEach((x: any) => {
+            const y = typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined);
+            if (typeof y === 'number' && !Number.isNaN(y)) dataYears.add(y);
+          });
+          addFrom(LocalStorageManager.getCourses());
+          addFrom(LocalStorageManager.getSections());
+          addFrom(LocalStorageManager.getStudents());
+          addFrom(LocalStorageManager.getTeachers());
+          Array.from(dataYears).forEach((dy) => { if (!years.includes(dy)) years.push(dy); });
+        } catch {}
+  // Si no hay ninguna configuración, dejar 2025 como base
+  if (years.length === 0) years.push(2025);
+        years.sort((a, b) => b - a);
+        setCalendarYears(years);
+      } catch {}
+    };
+    loadCalendarYears();
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (e.key.startsWith('admin-calendar-')) loadCalendarYears();
+      if (e.key === 'admin-last-bulk-year') {
+        const y = e.newValue ? parseInt(String(e.newValue), 10) : NaN;
+        if (!Number.isNaN(y)) setYear(y);
+        loadCalendarYears();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // Persistir el año activo para que otras vistas lo reutilicen
+  useEffect(() => {
+    try {
+      localStorage.setItem('admin-last-bulk-year', String(year));
+    } catch {}
+  // Mantener el selector en el mismo año tras crear/editar entidades
+  try { window.dispatchEvent(new Event('usersUpdated')); } catch {}
+  }, [year]);
+
+  // Recargar datos cuando cambia el año activo
+  useEffect(() => {
+  loadData();
+  // Recalcular contadores para que reflejen sólo estudiantes del año activo
+  try { EducationAutomation.recalculateSectionCounts(translate); } catch {}
+  }, [year]);
+
+  // Ajustar año activo automáticamente después de cargas masivas
+  useEffect(() => {
+    const syncYearWithData = () => {
+      try {
+        // Priorizar admin-last-bulk-year si está definido
+        const last = localStorage.getItem('admin-last-bulk-year');
+        const y = last ? parseInt(last, 10) : NaN;
+  if (!Number.isNaN(y)) { setYear(y); return; }
+        // Si no hay last, elegir el año más reciente con datos
+        const collectYears = (): number[] => {
+          const ys: number[] = [];
+          const pushY = (arr: any[]) => (arr || []).forEach((x: any) => {
+            const yy = typeof x?.academicYear === 'number' ? x.academicYear : (x?.createdAt ? new Date(x.createdAt).getFullYear() : undefined);
+            if (typeof yy === 'number' && !Number.isNaN(yy) && !ys.includes(yy)) ys.push(yy);
+          });
+          pushY(LocalStorageManager.getCourses());
+          pushY(LocalStorageManager.getSections());
+          pushY(LocalStorageManager.getStudents());
+          pushY(LocalStorageManager.getTeachers());
+          const ordered = ys.sort((a,b)=>b-a);
+          return ordered.length ? ordered : [DEFAULT_START_YEAR];
+        };
+        const ys = collectYears();
+        if (ys.length) setYear(ys[0]);
+      } catch {}
+    };
+    const handler = (e: any) => { syncYearWithData(); };
+    window.addEventListener('usersUpdated', handler);
+    window.addEventListener('coursesChanged', handler);
+    window.addEventListener('sectionsChanged', handler);
+    return () => {
+      window.removeEventListener('usersUpdated', handler);
+      window.removeEventListener('coursesChanged', handler);
+      window.removeEventListener('sectionsChanged', handler);
+    };
   }, []);
 
   const loadData = () => {
@@ -237,6 +358,7 @@ export default function CoursesAndSections() {
         name: courseForm.name.trim(),
         level: courseForm.level,
         description: courseForm.description.trim(),
+  academicYear: year,
         sections: [],
         subjects: [],
         createdAt: new Date(),
@@ -256,6 +378,7 @@ export default function CoursesAndSections() {
         studentCount: 0,
   maxStudents: 45,
         subjects: [],
+  academicYear: year,
         createdAt: new Date(),
         updatedAt: new Date()
       };
@@ -268,6 +391,7 @@ export default function CoursesAndSections() {
         studentCount: 0,
   maxStudents: 45,
         subjects: [],
+  academicYear: year,
         createdAt: new Date(),
         updatedAt: new Date()
       };
@@ -288,6 +412,7 @@ export default function CoursesAndSections() {
           abbreviation: subjectColor.abbreviation,
           description: `Asignatura de ${subjectColor.name} para ${courseForm.name.trim()}`,
           courseId: newCourse.id,
+          academicYear: year,
           color: subjectColor.color,
           bgColor: subjectColor.bgColor,
           textColor: subjectColor.textColor,
@@ -459,6 +584,7 @@ export default function CoursesAndSections() {
         studentCount: 0,
         maxStudents: sectionForm.maxStudents,
         subjects: [],
+  academicYear: year,
         createdAt: new Date(),
         updatedAt: new Date()
       };
@@ -513,12 +639,12 @@ export default function CoursesAndSections() {
           </p>
         </div>
         
-        <div className="flex flex-wrap gap-2">
+  <div className="flex flex-wrap gap-2 items-center">
           <Button 
             onClick={handleCreateStandardCourses}
             disabled={isLoading}
             variant="outline"
-            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:bg-white dark:text-black dark:hover:bg-white/90 dark:hover:text-black' : undefined}
           >
             <GraduationCap className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -531,7 +657,7 @@ export default function CoursesAndSections() {
             onClick={handleForceCreateSections}
             disabled={isLoading}
             variant="outline"
-            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:bg-white dark:text-black dark:hover:bg-white/90 dark:hover:text-black' : undefined}
           >
             <Building className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -544,7 +670,7 @@ export default function CoursesAndSections() {
             onClick={handleRecalculateCounters}
             disabled={isLoading}
             variant="outline"
-            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:bg-white dark:text-black dark:hover:bg-white/90 dark:hover:text-black' : undefined}
           >
             <Users className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -561,7 +687,7 @@ export default function CoursesAndSections() {
                   setCourseForm({ name: '', level: 'basica', description: '' });
                 }}
                 variant="outline"
-                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:bg-white dark:text-black dark:hover:bg-white/90 dark:hover:text-black"
               >
                 <Plus className="w-4 h-4 mr-2" />
                 {translate('coursesNewCourse') || 'Nuevo Curso'}
@@ -645,7 +771,7 @@ export default function CoursesAndSections() {
               <Button
                 variant="outline"
                 disabled={courses.length === 0}
-                className={courses.length === 0 ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
+                className={courses.length === 0 ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:bg-white dark:text-black dark:hover:bg-white/90 dark:hover:text-black'}
               >
                 <Plus className="w-4 h-4 mr-2" />
                 {translate('coursesNewSection') || 'Nueva Sección'}
@@ -697,11 +823,46 @@ export default function CoursesAndSections() {
               </div>
             </DialogContent>
           </Dialog>
+
+          {/* Selector de Año Académico + indicador de años cargados (alineado a la derecha) */}
+          <div className="flex items-center gap-2 ml-2">
+            <Label className="text-sm" htmlFor="year-select">{translate('calendarYear') || 'Año'}</Label>
+            <Select
+              value={String(year)}
+              onValueChange={(v) => {
+                const y = parseInt(v, 10);
+                setYear(!Number.isNaN(y) ? y : new Date().getFullYear());
+              }}
+            >
+              <SelectTrigger id="year-select" className="w-[110px]">
+                <SelectValue placeholder={String(year)} />
+              </SelectTrigger>
+              <SelectContent>
+                {calendarYears.map((y) => (
+                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              size="icon"
+              variant="outline"
+              title={t('addYear', 'Añadir año')}
+              onClick={() => {
+                // Proponer el año anterior al mínimo existente
+                const minYear = calendarYears.length ? Math.min(...calendarYears) : new Date().getFullYear();
+                setNewYearInput(String(minYear - 1));
+                setShowAddYearDialog(true);
+              }}
+              className="dark:bg-white dark:text-black dark:hover:bg-white/90"
+            >
+              <Plus className="w-4 h-4" />
+            </Button>
+          </div>
         </div>
       </div>
 
       {/* Courses Grid */}
-      {courses.length === 0 ? (
+  {courses.filter((c: any) => (typeof c.academicYear === 'number' ? c.academicYear === year : true)).length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12">
             <GraduationCap className="w-12 h-12 text-muted-foreground mb-4" />
@@ -713,7 +874,9 @@ export default function CoursesAndSections() {
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {courses.map(course => {
+          {courses
+            .filter((c: any) => (typeof c.academicYear === 'number' ? c.academicYear === year : true))
+            .map(course => {
             const courseSections = getSectionsForCourse(course.id);
             const bookSubjects = getSubjectsFromBooks(course.name);
 
@@ -783,9 +946,11 @@ export default function CoursesAndSections() {
                       </span>
                     </div>
                     
-                    {courseSections.length > 0 ? (
+                    {courseSections.filter((s: any) => (typeof s.academicYear === 'number' ? s.academicYear === year : true)).length > 0 ? (
                       <div className="space-y-2">
-                        {courseSections.map(section => (
+                        {courseSections
+                          .filter((s: any) => (typeof s.academicYear === 'number' ? s.academicYear === year : true))
+                          .map(section => (
                           <div
                             key={section.id}
                             className="flex items-center justify-between p-2 bg-muted rounded-lg"
@@ -851,6 +1016,52 @@ export default function CoursesAndSections() {
           })}
         </div>
       )}
+      {/* Dialogo para añadir año manualmente */}
+      <Dialog open={showAddYearDialog} onOpenChange={setShowAddYearDialog}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('addAcademicYear', 'Añadir año académico')}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label htmlFor="newYear">{t('year', 'Año')}</Label>
+              <Input id="newYear" value={newYearInput} onChange={(e)=>setNewYearInput(e.target.value)} placeholder="2024" />
+            </div>
+            <div className="flex gap-2 justify-end">
+              <Button
+                variant="outline"
+                onClick={()=>setShowAddYearDialog(false)}
+                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:bg-white dark:text-black dark:hover:bg-white/90 dark:hover:text-black"
+              >
+                <X className="w-4 h-4 mr-1" /> {t('cancel', 'Cancelar')}
+              </Button>
+              <Button
+                variant="outline"
+                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:bg-white dark:text-black dark:hover:bg-white/90 dark:hover:text-black"
+                onClick={()=>{
+                const y = parseInt(newYearInput, 10);
+                if (Number.isNaN(y) || y < 2000 || y > 3000) return;
+                try {
+                  const key = `admin-calendar-${y}`;
+                  if (!localStorage.getItem(key)) {
+                    const defaultCfg = { showWeekends: true, holidays: [], summer: {}, winter: {} };
+                    localStorage.setItem(key, JSON.stringify(defaultCfg));
+                  }
+                  const updated = Array.from(new Set([y, ...calendarYears])).sort((a,b)=>b-a);
+                  setCalendarYears(updated);
+                  localStorage.setItem('admin-last-bulk-year', String(y));
+                  setYear(y);
+                  window.dispatchEvent(new Event('usersUpdated'));
+                } catch {}
+                setShowAddYearDialog(false);
+              }}
+              >
+                <Save className="w-4 h-4 mr-1" /> {t('save', 'Guardar')}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
