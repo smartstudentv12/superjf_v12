@@ -2466,10 +2466,10 @@ export default function Configuration() {
   // Function to get role badge colors
   const getRoleColor = (role: string) => {
     switch (role) {
-      case 'admin': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
-      case 'teacher': return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200';
-      case 'student': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
-      default: return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
+  case 'admin': return 'bg-red-100 text-red-800 border border-red-300 dark:bg-red-900 dark:text-red-100 dark:border-red-700';
+  case 'teacher': return 'bg-blue-100 text-blue-800 border border-blue-300 dark:bg-blue-900 dark:text-blue-100 dark:border-blue-700';
+  case 'student': return 'bg-green-100 text-green-800 border border-green-300 dark:bg-green-900 dark:text-green-100 dark:border-green-700';
+  default: return 'bg-gray-100 text-gray-800 border border-gray-300 dark:bg-gray-900 dark:text-gray-100 dark:border-gray-700';
     }
   };
 
@@ -2710,7 +2710,7 @@ export default function Configuration() {
             <Button 
               onClick={saveConfiguration}
               disabled={isLoading}
-              className="w-full sm:w-auto bg-blue-500 hover:bg-blue-600"
+              className="w-full sm:w-auto bg-blue-600 hover:bg-blue-500 text-white"
             >
               <SettingsIcon className="w-4 h-4 mr-2" />
               {translate('configSaveButton') || 'Guardar Configuración'}
@@ -2741,7 +2741,7 @@ export default function Configuration() {
               <Button 
                 onClick={exportSystemData}
                 variant="outline" 
-                className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
               >
                 <Download className="w-4 h-4 mr-2" />
                 {translate('configExportButton') || 'Exportar'}
@@ -2768,7 +2768,7 @@ export default function Configuration() {
                 <Button 
                   onClick={() => document.getElementById('import-file')?.click()}
                   variant="outline" 
-                  className="w-full border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800"
+                  className="w-full border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800 dark:border-green-500 dark:text-green-300 dark:hover:bg-green-900/40 dark:hover:text-green-200"
                 >
                   <Upload className="w-4 h-4 mr-2" />
                   {translate('configImportButton') || 'Importar'}
@@ -2815,7 +2815,7 @@ export default function Configuration() {
                   }
                 }}
                 variant="outline" 
-                className="w-full border-yellow-300 text-yellow-700 hover:bg-yellow-50 hover:text-yellow-800"
+                className="w-full border-yellow-300 text-yellow-700 hover:bg-yellow-50 hover:text-yellow-800 dark:border-yellow-500 dark:text-yellow-300 dark:hover:bg-yellow-900/30 dark:hover:text-yellow-200"
               >
                 <CheckCircle className="w-4 h-4 mr-2" />
                 {translate('configValidateButton') || 'Validate'}
@@ -2863,7 +2863,7 @@ export default function Configuration() {
                   }
                 }}
                 variant="outline" 
-                className="w-full border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800"
+                className="w-full border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800 dark:border-green-500 dark:text-green-300 dark:hover:bg-green-900/40 dark:hover:text-green-200"
               >
                 <RefreshCw className="w-4 h-4 mr-2" />
                 {translate('configAutoFixButton') || 'Fix'}
@@ -2903,7 +2903,7 @@ export default function Configuration() {
                   onClick={downloadUsersExcelTemplate}
                   variant="outline"
                   disabled={isExcelProcessing}
-                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
                 >
                   <Download className="w-4 h-4 mr-2" />
                   {translate('configBulkExcelDownloadTpl') || 'Download template'}
@@ -2912,7 +2912,7 @@ export default function Configuration() {
                   onClick={() => document.getElementById('excel-file')?.click()}
                   variant="outline"
                   disabled={isExcelProcessing}
-                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
                 >
                   <Upload className="w-4 h-4 mr-2" />
                   {isExcelProcessing ? (translate('processing') || 'Processing...') : (translate('configBulkExcelUpload') || 'Upload Excel')}
@@ -2946,7 +2946,7 @@ export default function Configuration() {
                 <Button 
                   onClick={downloadTeacherAssignmentsTemplate}
                   variant="outline"
-                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
                 >
                   <Download className="w-4 h-4 mr-2" />
                   {translate('configBulkTeacherAssignmentsDownloadTpl') || 'Download template'}
@@ -2954,7 +2954,7 @@ export default function Configuration() {
                 <Button 
                   onClick={() => document.getElementById('excel-teacher-assignments-file')?.click()}
                   variant="outline"
-                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                  className="flex-1 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
                 >
                   <Upload className="w-4 h-4 mr-2" />
                   {translate('configBulkTeacherAssignmentsUpload') || 'Upload Excel of assignments'}
@@ -3046,7 +3046,7 @@ export default function Configuration() {
                 onClick={regeneratePasswords}
                 disabled={isLoading}
                 variant="outline" 
-                className="mt-auto w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                className="mt-auto w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
               >
                 <RefreshCw className="w-4 h-4 mr-2" />
                 {translate('configRegenerateAllButton') || 'Regenerar Todas'}
@@ -3066,7 +3066,7 @@ export default function Configuration() {
                 onClick={repairExistingUsers}
                 disabled={isLoading}
                 variant="outline" 
-                className="mt-auto w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800"
+                className="mt-auto w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
               >
                 <CheckCircle className="w-4 h-4 mr-2" />
                 {translate('configRepairUsersButton') || 'Reparar Usuarios'}
@@ -3082,15 +3082,15 @@ export default function Configuration() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-sm">
                   <span>{translate('configDataIntegrityLabel') || 'Integridad de datos:'}</span>
-                  <Badge variant="default">OK</Badge>
+                  <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900 dark:text-emerald-200 dark:border-emerald-700">OK</Badge>
                 </div>
                 <div className="flex items-center justify-between text-sm">
                   <span>{translate('configValidAssignmentsLabel') || 'Asignaciones válidas:'}</span>
-                  <Badge variant="default">OK</Badge>
+                  <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900 dark:text-emerald-200 dark:border-emerald-700">OK</Badge>
                 </div>
                 <div className="flex items-center justify-between text-sm">
                   <span>{translate('configUniqueCodesLabel') || 'Códigos únicos:'}</span>
-                  <Badge variant="default">OK</Badge>
+                  <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900 dark:text-emerald-200 dark:border-emerald-700">OK</Badge>
                 </div>
               </div>
             </div>
@@ -3181,7 +3181,7 @@ export default function Configuration() {
             <div className="flex justify-end">
               <Button
                 variant="outline"
-                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
                 onClick={() => setShowExcelSummaryDialog(false)}
               >
                 {translate('close') || 'Cerrar'}
@@ -3208,10 +3208,10 @@ export default function Configuration() {
             <input type="file" accept=".xlsx,.xls" onChange={handleBulkTasksEvaluationsUpload} className="hidden" id="excel-tasksevals-file" />
             <div className="mt-auto">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
-                <Button onClick={downloadTasksEvaluationsTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Button onClick={downloadTasksEvaluationsTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
                 <Download className="w-4 h-4 mr-2" /> {translate('configDownloadTemplate') || 'Download template'}
                 </Button>
-                <Button onClick={() => document.getElementById('excel-tasksevals-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Button onClick={() => document.getElementById('excel-tasksevals-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
                 <Upload className="w-4 h-4 mr-2" /> {translate('configUploadTasksEvaluationsExcel') || 'Upload tasks/evaluations Excel'}
                 </Button>
               </div>
@@ -3236,10 +3236,10 @@ export default function Configuration() {
             <input type="file" accept=".xlsx,.xls" onChange={handleBulkAttendanceUpload} className="hidden" id="excel-attendance-file" />
             <div className="mt-auto">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-8">
-                <Button onClick={downloadAttendanceTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Button onClick={downloadAttendanceTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
                 <Download className="w-4 h-4 mr-2" /> {translate('configDownloadTemplate') || 'Download template'}
                 </Button>
-                <Button onClick={() => document.getElementById('excel-attendance-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800">
+                <Button onClick={() => document.getElementById('excel-attendance-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
                 <Upload className="w-4 h-4 mr-2" /> {translate('configUploadAttendanceExcel') || 'Upload attendance Excel'}
                 </Button>
               </div>
@@ -3415,6 +3415,11 @@ function UserManagementSection({
       filtered = filtered.filter(user => user.type === filterRole);
     }
 
+    // Limitar a 10 resultados cuando se muestran "Todos" los usuarios (comportamiento por defecto)
+    if (filterRole === 'all') {
+      filtered = filtered.slice(0, 10);
+    }
+
     setFilteredUsers(filtered);
   };
 
@@ -3497,7 +3502,7 @@ function UserManagementSection({
           <div className="flex flex-wrap gap-2">
             <Button 
               onClick={() => setShowCreateUserDialog(true)}
-              className="bg-blue-500 hover:bg-blue-600"
+              className="bg-blue-600 hover:bg-blue-500 text-white"
               size="sm"
             >
               <UserPlus className="w-4 h-4 mr-2" />
@@ -3522,7 +3527,7 @@ function UserManagementSection({
               variant={filterRole === 'all' ? 'default' : 'outline'}
               onClick={() => setFilterRole('all')}
               size="sm"
-              className={filterRole === 'all' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
+              className={filterRole === 'all' ? 'bg-blue-600 text-white hover:bg-blue-500' : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200'}
             >
               {translate('configFilterAll') || 'Todos'} ({allUsers.length})
             </Button>
@@ -3530,7 +3535,7 @@ function UserManagementSection({
               variant={filterRole === 'admin' ? 'default' : 'outline'}
               onClick={() => setFilterRole('admin')}
               size="sm"
-              className={filterRole === 'admin' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
+              className={filterRole === 'admin' ? 'bg-red-600 text-white hover:bg-red-500' : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-red-500 dark:text-red-300 dark:hover:bg-red-900/40 dark:hover:text-red-200'}
             >
               {translate('configFilterAdmins') || 'Admins'} ({allUsers.filter(u => u.type === 'admin').length})
             </Button>
@@ -3538,7 +3543,7 @@ function UserManagementSection({
               variant={filterRole === 'teacher' ? 'default' : 'outline'}
               onClick={() => setFilterRole('teacher')}
               size="sm"
-              className={filterRole === 'teacher' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
+              className={filterRole === 'teacher' ? 'bg-blue-600 text-white hover:bg-blue-500' : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200'}
             >
               {translate('configFilterTeachers') || 'Profesores'} ({allUsers.filter(u => u.type === 'teacher').length})
             </Button>
@@ -3546,7 +3551,7 @@ function UserManagementSection({
               variant={filterRole === 'student' ? 'default' : 'outline'}
               onClick={() => setFilterRole('student')}
               size="sm"
-              className={filterRole === 'student' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
+              className={filterRole === 'student' ? 'bg-green-600 text-white hover:bg-green-500' : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-green-500 dark:text-green-300 dark:hover:bg-green-900/40 dark:hover:text-green-200'}
             >
               {translate('configFilterStudents') || 'Estudiantes'} ({allUsers.filter(u => u.type === 'student').length})
             </Button>
@@ -3608,7 +3613,7 @@ function UserManagementSection({
                           size="sm"
                           variant="outline"
                           onClick={() => handleEditUser(user)}
-                          className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                          className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
                         >
                           <Key className="w-3 h-3 mr-1" />
                           {translate('configEditButton') || 'Editar'}
@@ -3617,7 +3622,7 @@ function UserManagementSection({
                           size="sm"
                           variant="outline"
                           onClick={() => handleDeleteUser(user)}
-                          className="text-red-600 border-blue-300 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                          className="text-red-600 border-blue-300 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-red-500 dark:text-red-300 dark:hover:bg-red-900/40 dark:hover:text-red-200"
                         >
                           <Trash2 className="w-3 h-3 mr-1" />
                           {translate('configDeleteButton') || 'Eliminar'}

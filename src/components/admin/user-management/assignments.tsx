@@ -279,12 +279,12 @@ export default function Assignments() {
             const courseSubjects = getSubjectsForCourse(course);
 
             return (
-              <Card key={course.id} className="border-2">
+              <Card key={course.id} className="border-2 dark:border-gray-700">
                 <CardHeader className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950 py-3">
                   <CardTitle className="flex items-center text-lg">
                     <GraduationCap className="w-5 h-5 mr-2" />
                     {course.name}
-                    <Badge variant="outline" className="ml-2 text-xs">
+                    <Badge variant="outline" className="ml-2 text-xs dark:border-gray-600 dark:text-gray-300">
                       {course.level === 'basica' ? 'Básica' : 'Media'}
                     </Badge>
                   </CardTitle>
@@ -302,20 +302,20 @@ export default function Assignments() {
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6">
                       {courseSections.map(section => (
-                        <Card key={section.id} className="border border-gray-200 hover:shadow-md transition-shadow min-h-[300px]">
+                        <Card key={section.id} className="border border-gray-200 dark:border-gray-700 hover:shadow-md transition-shadow min-h-[300px]">
                           <CardHeader className="pb-4 px-5 pt-5">
                             <CardTitle className="flex items-center justify-between text-sm mb-2">
                               <span className="flex items-center min-w-0 flex-1">
                                 <Building2 className="w-4 h-4 mr-2 flex-shrink-0" />
                                 <span className="truncate">{translate('userManagementSection') || 'Sección'} {section.name}</span>
                               </span>
-                              <Badge variant="secondary" className="text-xs px-2 py-1 ml-2 flex-shrink-0">
+                              <Badge variant="secondary" className="text-xs px-2 py-1 ml-2 flex-shrink-0 dark:bg-gray-700 dark:text-gray-200">
                                 {section.uniqueCode}
                               </Badge>
                             </CardTitle>
                             <div className="flex items-center justify-between text-xs">
                               <span className="text-muted-foreground">{translate('userManagementStudentsLabel') || 'Estudiantes:'}</span>
-                              <Badge variant="outline" className="text-xs px-2 py-1">
+                              <Badge variant="outline" className="text-xs px-2 py-1 dark:border-gray-600 dark:text-gray-300">
                                 {section.studentCount}/{section.maxStudents || '∞'}
                               </Badge>
                             </div>
@@ -340,7 +340,7 @@ export default function Assignments() {
                                     >
                                       <div className="flex items-start space-x-3 min-w-0 flex-1">
                                         <Badge
-                                          className="text-xs font-bold border-0 px-2 py-1 flex-shrink-0"
+                                          className="text-xs font-bold border-0 px-2 py-1 flex-shrink-0 ring-1 ring-black/10 dark:ring-white/20"
                                           style={{
                                             backgroundColor: subject.bgColor,
                                             color: subject.textColor
@@ -371,7 +371,7 @@ export default function Assignments() {
                                             size="sm"
                                             variant="outline"
                                             onClick={() => handleRemoveAssignment(section.id, subject.name)}
-                                            className="text-red-600 hover:text-red-700 h-7 w-7 p-0"
+                                            className="text-red-600 hover:text-red-700 h-7 w-7 p-0 dark:text-red-400 dark:hover:text-red-300 dark:border-red-700/60 dark:hover:bg-red-900/20"
                                           >
                                             <Trash2 className="w-3 h-3" />
                                           </Button>
@@ -379,12 +379,12 @@ export default function Assignments() {
                                           <Button
                                             size="sm"
                                             onClick={() => openAssignDialog(section.id, subject.name)}
-                                            className="bg-blue-500 hover:bg-blue-600 text-white h-7 w-7 p-0"
+                                            className="bg-blue-500 hover:bg-blue-600 text-white h-7 w-7 p-0 dark:bg-blue-600 dark:hover:bg-blue-500"
                                           >
                                             <Plus className="w-3 h-3" />
                                           </Button>
                                         ) : (
-                                          <Badge variant="destructive" className="text-xs px-2 py-1">
+                                          <Badge variant="destructive" className="text-xs px-2 py-1 dark:bg-red-900/60 dark:text-red-200">
                                             {translate('userManagementNoTeachers') || 'Sin profesores'}
                                           </Badge>
                                         )}
@@ -430,12 +430,12 @@ export default function Assignments() {
                 <SelectTrigger>
                   <SelectValue placeholder="Selecciona un profesor" />
                 </SelectTrigger>
-                <SelectContent>
+    <SelectContent>
                   {getAvailableTeachersForSubject(selectedSubjectName).map(teacher => (
                     <SelectItem key={teacher.id} value={teacher.id}>
                       <div className="flex items-center space-x-2">
                         <span>{teacher.name}</span>
-                        <Badge variant="outline" className="text-xs">
+      <Badge variant="outline" className="text-xs dark:border-gray-600 dark:text-gray-300">
                           {teacher.uniqueCode}
                         </Badge>
                       </div>
@@ -456,6 +456,7 @@ export default function Assignments() {
               <Button
                 variant="outline"
                 onClick={() => setShowAssignDialog(false)}
+                className="border-gray-300 text-gray-700 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white"
               >
                 Cancelar
               </Button>

@@ -795,10 +795,10 @@ export default function UserManagement() {
   // Function to get role badge colors (matching configuration)
   const getRoleColor = (role: string) => {
     switch (role) {
-      case 'admin': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
-      case 'teacher': return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200';
-      case 'student': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
-      default: return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
+  case 'admin': return 'bg-red-100 text-red-800 border border-red-300 dark:bg-red-900 dark:text-red-100 dark:border-red-700';
+  case 'teacher': return 'bg-blue-100 text-blue-800 border border-blue-300 dark:bg-blue-900 dark:text-blue-100 dark:border-blue-700';
+  case 'student': return 'bg-green-100 text-green-800 border border-green-300 dark:bg-green-900 dark:text-green-100 dark:border-green-700';
+  default: return 'bg-gray-100 text-gray-800 border border-gray-300 dark:bg-gray-900 dark:text-gray-100 dark:border-gray-700';
     }
   };
 
@@ -829,7 +829,7 @@ export default function UserManagement() {
         <div className="flex flex-wrap gap-2">
           <Button 
             onClick={() => { resetForm(); setUserForm(prev => ({ ...prev, role: 'student' })); setShowUserDialog(true); }}
-            className="bg-blue-500 hover:bg-blue-600"
+            className="bg-blue-600 hover:bg-blue-500 text-white"
           >
             <UserPlus className="w-4 h-4 mr-2" />
             {translate('userManagementNewUser') || 'Nuevo Usuario'}
@@ -970,14 +970,14 @@ export default function UserManagement() {
                             <span>{student.email}</span>
                           </div>
                           <div className="flex items-center gap-2 mt-1">
-                            <Badge variant="outline" className="text-xs">
+                            <Badge variant="outline" className="text-xs dark:border-gray-600 dark:text-gray-200">
                               {student.uniqueCode}
                             </Badge>
                             <Badge className={`text-xs ${getRoleColor('student')}`}>
                               {getRoleIcon('student')}
                               {translate('userManagementStudent') || 'Estudiante'}
                             </Badge>
-                            <Badge variant="secondary" className="text-xs">
+                            <Badge variant="secondary" className="text-xs bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-900 dark:text-blue-200 dark:border-blue-700">
                               {courseName} - {sectionName}
                             </Badge>
                             {!student.isActive && (
@@ -995,7 +995,7 @@ export default function UserManagement() {
                         size="sm"
                         variant="ghost"
                         onClick={() => openEditDialog(student)}
-                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-300 dark:hover:text-red-200 dark:hover:bg-red-900/40"
                       >
                         <Edit2 className="w-4 h-4" />
                       </Button>
@@ -1003,7 +1003,7 @@ export default function UserManagement() {
                         size="sm"
                         variant="ghost"
                         onClick={() => handleDeleteUser(student)}
-                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-300 dark:hover:text-red-200 dark:hover:bg-red-900/40"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
@@ -1049,7 +1049,7 @@ export default function UserManagement() {
                           <span>{teacher.email}</span>
                         </div>
                         <div className="flex items-center gap-2 mt-1">
-                          <Badge variant="outline" className="text-xs">
+                          <Badge variant="outline" className="text-xs dark:border-gray-600 dark:text-gray-200">
                             {teacher.uniqueCode}
                           </Badge>
                           <Badge className={`text-xs ${getRoleColor('teacher')}`}>
@@ -1141,7 +1141,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => openEditDialog(teacher)}
-                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-300 dark:hover:text-red-200 dark:hover:bg-red-900/40"
                     >
                       <Edit2 className="w-4 h-4" />
                     </Button>
@@ -1149,7 +1149,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => handleDeleteUser(teacher)}
-                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-300 dark:hover:text-red-200 dark:hover:bg-red-900/40"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -1194,7 +1194,7 @@ export default function UserManagement() {
                         </div>
                         <div className="flex items-center gap-2 mt-1">
                           {admin.uniqueCode && (
-                            <Badge variant="outline" className="text-xs">
+                            <Badge variant="outline" className="text-xs dark:border-gray-600 dark:text-gray-200">
                               {admin.uniqueCode}
                             </Badge>
                           )}
@@ -1217,7 +1217,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => openEditDialog(admin)}
-                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-300 dark:hover:text-red-200 dark:hover:bg-red-900/40"
                     >
                       <Edit2 className="w-4 h-4" />
                     </Button>
@@ -1225,7 +1225,7 @@ export default function UserManagement() {
                       size="sm"
                       variant="ghost"
                       onClick={() => handleDeleteUser(admin)}
-                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-300 dark:hover:text-red-200 dark:hover:bg-red-900/40"
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>

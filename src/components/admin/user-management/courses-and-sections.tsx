@@ -518,7 +518,7 @@ export default function CoursesAndSections() {
             onClick={handleCreateStandardCourses}
             disabled={isLoading}
             variant="outline"
-            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200' : undefined}
           >
             <GraduationCap className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -531,7 +531,7 @@ export default function CoursesAndSections() {
             onClick={handleForceCreateSections}
             disabled={isLoading}
             variant="outline"
-            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200' : undefined}
           >
             <Building className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -544,7 +544,7 @@ export default function CoursesAndSections() {
             onClick={handleRecalculateCounters}
             disabled={isLoading}
             variant="outline"
-            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors' : undefined}
+            className={!isLoading ? 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200' : undefined}
           >
             <Users className="w-4 h-4 mr-2" />
             {isLoading ? 
@@ -561,7 +561,7 @@ export default function CoursesAndSections() {
                   setCourseForm({ name: '', level: 'basica', description: '' });
                 }}
                 variant="outline"
-                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
               >
                 <Plus className="w-4 h-4 mr-2" />
                 {translate('coursesNewCourse') || 'Nuevo Curso'}
@@ -632,6 +632,7 @@ export default function CoursesAndSections() {
                     variant="outline"
                     onClick={() => setShowCourseDialog(false)}
                     disabled={isLoading}
+                    className="border-gray-300 text-gray-700 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white"
                   >
                     <X className="w-4 h-4" />
                   </Button>
@@ -645,7 +646,7 @@ export default function CoursesAndSections() {
               <Button
                 variant="outline"
                 disabled={courses.length === 0}
-                className={courses.length === 0 ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors'}
+                className={courses.length === 0 ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-600 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200'}
               >
                 <Plus className="w-4 h-4 mr-2" />
                 {translate('coursesNewSection') || 'Nueva Sección'}
@@ -690,7 +691,7 @@ export default function CoursesAndSections() {
                     <Save className="w-4 h-4 mr-2" />
                     {translate('coursesCreateSection') || 'Crear Sección'}
                   </Button>
-                  <Button variant="outline" onClick={() => setShowSectionDialog(false)} disabled={isLoading}>
+                  <Button variant="outline" onClick={() => setShowSectionDialog(false)} disabled={isLoading} className="border-gray-300 text-gray-700 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white">
                     <X className="w-4 h-4" />
                   </Button>
                 </div>
@@ -733,7 +734,7 @@ export default function CoursesAndSections() {
                         >
                           {course.level === 'basica' ? 'Básica' : 'Media'}
                         </Badge>
-                        <Badge variant="outline" className="text-xs">
+                        <Badge variant="outline" className="text-xs dark:border-gray-600 dark:text-gray-300">
                           {course.uniqueCode}
                         </Badge>
                       </div>
@@ -742,7 +743,7 @@ export default function CoursesAndSections() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/20"
                         onClick={() => {
                           setEditingCourse(course);
                           setCourseForm({
@@ -759,7 +760,7 @@ export default function CoursesAndSections() {
                         size="sm"
                         variant="ghost"
                         onClick={() => handleDeleteCourse(course.id)}
-                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 transition-colors dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/20"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
@@ -792,14 +793,14 @@ export default function CoursesAndSections() {
                           >
                             <span className="text-sm">{section.name}</span>
                             <div className="flex items-center gap-2">
-                              <Badge variant="outline" className="text-xs">
+                              <Badge variant="outline" className="text-xs dark:border-gray-600 dark:text-gray-300">
                                 {section.studentCount}/{section.maxStudents}
                               </Badge>
                               {section.studentCount === 0 && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  className="h-6 w-6 p-0 text-red-500 hover:text-red-700 hover:bg-red-50"
+                                  className="h-6 w-6 p-0 text-red-500 hover:text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/20"
                                   onClick={() => handleDeleteSection(section.id)}
                                   title="Eliminar sección"
                                 >
@@ -828,7 +829,7 @@ export default function CoursesAndSections() {
                         {bookSubjects.map((subject, index) => (
                           <Badge
                             key={`${course.id}-${subject.name}-${index}`}
-                            className="text-xs font-bold border-0 cursor-help px-2 py-1"
+                            className="text-xs font-bold border-0 cursor-help px-2 py-1 ring-1 ring-black/10 dark:ring-white/20"
                             style={{
                               backgroundColor: subject.bgColor,
                               color: subject.textColor

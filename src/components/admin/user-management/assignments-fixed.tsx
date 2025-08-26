@@ -320,7 +320,7 @@ export default function Assignments() {
                                     >
                                       <div className="flex items-center space-x-3">
                                         <Badge
-                                          className="text-xs font-bold border-0 px-2 py-1"
+                                          className="text-xs font-bold border-0 px-2 py-1 ring-1 ring-black/10 dark:ring-white/20"
                                           style={{
                                             backgroundColor: subject.bgColor,
                                             color: subject.textColor
@@ -410,12 +410,12 @@ export default function Assignments() {
                 <SelectTrigger>
                   <SelectValue placeholder="Selecciona un profesor" />
                 </SelectTrigger>
-                <SelectContent>
+    <SelectContent>
                   {getAvailableTeachersForSubject(selectedSubjectName).map(teacher => (
                     <SelectItem key={teacher.id} value={teacher.id}>
                       <div className="flex items-center space-x-2">
                         <span>{teacher.name}</span>
-                        <Badge variant="outline" className="text-xs">
+      <Badge variant="outline" className="text-xs dark:border-gray-600 dark:text-gray-300">
                           {teacher.uniqueCode}
                         </Badge>
                       </div>
@@ -436,6 +436,7 @@ export default function Assignments() {
               <Button
                 variant="outline"
                 onClick={() => setShowAssignDialog(false)}
+                className="border-gray-300 text-gray-700 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white"
               >
                 Cancelar
               </Button>
