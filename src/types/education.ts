@@ -7,6 +7,8 @@ export interface Course {
   uniqueCode: string;
   name: string;
   level: 'basica' | 'media';
+  // Año académico al que pertenece el curso
+  academicYear?: number;
   description?: string;
   sections: Section[];
   subjects: Subject[];
@@ -19,6 +21,8 @@ export interface Section {
   uniqueCode: string;
   name: string;
   courseId: string;
+  // Año académico al que pertenece la sección
+  academicYear?: number;
   studentCount: number;
   maxStudents?: number;
   subjects: SubjectSection[];
@@ -33,6 +37,8 @@ export interface Subject {
   abbreviation?: string;
   description?: string;
   courseId: string;
+  // Año académico de la asignatura (derivado del curso)
+  academicYear?: number;
   color?: string;
   bgColor?: string;
   textColor?: string;
@@ -56,6 +62,8 @@ export interface Student {
   rut?: string;
   courseId?: string;
   sectionId?: string;
+  // Año académico del registro (cuando aplica)
+  academicYear?: number;
   role: 'student';
   isActive: boolean;
   createdAt: Date;
@@ -70,6 +78,8 @@ export interface Teacher {
   email: string;
   rut?: string;
   role: 'teacher';
+  // Año académico del registro (cuando aplica)
+  academicYear?: number;
   isActive: boolean;
   assignedSections: TeacherAssignment[];
   // Campos adicionales para el formulario

@@ -85,7 +85,14 @@ export class LocalStorageManager {
     COURSES: 'smart-student-courses',
     SECTIONS: 'smart-student-sections',
     SUBJECTS: 'smart-student-subjects',
+  USERS: 'smart-student-users',
+  USERS_V2: 'smart-student-users-v2',
     STUDENTS: 'smart-student-students',
+  // Nueva clave compactada v2 para estudiantes (permite reducir tamaño y manejar múltiples años)
+  STUDENTS_V2: 'smart-student-students-v2',
+  // Asignaciones de estudiantes
+  STUDENT_ASSIGNMENTS: 'smart-student-student-assignments',
+  STUDENT_ASSIGNMENTS_V2: 'smart-student-student-assignments-v2',
     TEACHERS: 'smart-student-teachers',
     ASSIGNMENTS: 'smart-student-assignments',
     CONFIG: 'smart-student-config'
@@ -115,12 +122,448 @@ export class LocalStorageManager {
     localStorage.setItem(this.KEYS.SUBJECTS, JSON.stringify(subjects));
   }
 
+  // --- Usuarios (students/teachers/admin): almacenamiento compacto V2 con fallback ---
+  static getUsers() {
+    try {
+      const rawV2 = localStorage.getItem(this.KEYS.USERS_V2);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2);
+        if (parsed && parsed.v === 1 && parsed.years && parsed.data) {
+          const res: any[] = [];
+          for (const y of parsed.years as number[]) {
+            const mode: 'full' | 'min' = parsed.meta?.[String(y)] || 'full';
+            const arr: any[][] = parsed.data[String(y)] || [];
+            for (const item of arr) {
+              const a = item as any[];
+              if (mode === 'full') {
+                // [id, un, role, dn, email, rut, act(0/1), y, ca(ms), ua(ms), pass?]
+                res.push({
+                  id: a[0] as string,
+                  username: a[1] as string,
+                  role: a[2] as string,
+                  displayName: a[3] as string,
+                  email: (a[4] as string) || '',
+                  rut: a[5] as string | undefined | null,
+                  isActive: (a[6] as 0 | 1 | undefined) !== 0,
+                  academicYear: a[7] as number | undefined,
+                  createdAt: a[8] ? new Date(a[8] as number) : new Date(),
+                  updatedAt: a[9] ? new Date(a[9] as number) : new Date(),
+                  password: a[10] as string | undefined
+                });
+              } else {
+                // [id, un, role, dn, y, act?]
+                res.push({
+                  id: a[0] as string,
+                  username: a[1] as string,
+                  role: a[2] as string,
+                  displayName: a[3] as string,
+                  academicYear: a[4] as number | undefined,
+                  isActive: (a[5] as 0 | 1 | undefined) !== 0,
+                  createdAt: new Date(),
+                  updatedAt: new Date()
+                });
+              }
+            }
+          }
+          return res;
+        }
+      }
+    } catch (e) {
+      console.warn('[LocalStorageManager] Fallback getUsers V1 por error V2:', e);
+    }
+    return JSON.parse(localStorage.getItem(this.KEYS.USERS) || '[]');
+  }
+
+  static setUsers(users: any[]) {
+    // Deduplicar por año y por identidad (id|rut|username|email)
+    const byKey: Record<string, any> = {};
+    for (const u of (users || [])) {
+      const y = typeof u?.academicYear === 'number' ? u.academicYear : (u?.createdAt ? new Date(u.createdAt).getFullYear() : undefined);
+      const key = [y ?? 'NA', u?.id || '', u?.rut || '', u?.username || '', u?.email || ''].join('|');
+      const prev = byKey[key];
+      if (!prev) byKey[key] = u; else {
+        const prevU = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+        const curU = u?.updatedAt ? new Date(u.updatedAt).getTime() : 1;
+        if (curU >= prevU) byKey[key] = u;
+      }
+    }
+    const deduped: any[] = Object.values(byKey);
+
+    const groups: Record<string, any[]> = {};
+    for (const u of deduped) {
+      const y = typeof u?.academicYear === 'number' ? u.academicYear : (u?.createdAt ? new Date(u.createdAt).getFullYear() : this.getActiveAcademicYear());
+      const k = String(y);
+      if (!groups[k]) groups[k] = [];
+      groups[k].push(u);
+    }
+
+    const activeYear = this.getActiveAcademicYear();
+
+    // Intento 1: V1 completo
+    try {
+      localStorage.setItem(this.KEYS.USERS, JSON.stringify(deduped));
+      return true;
+    } catch (e1) {
+      // Intento 2: V2 con modo mínimo para años no activos
+      try {
+        const years = Object.keys(groups).map(s=>parseInt(s,10)).sort((a,b)=>a-b);
+        const meta: Record<string, 'full'|'min'> = {};
+        for (const yStr of Object.keys(groups)) meta[yStr] = (parseInt(yStr,10) === activeYear) ? 'full' : 'min';
+        const data: Record<string, any[][]> = {};
+        for (const yStr of Object.keys(groups)) {
+          const mode = meta[yStr];
+          const arr = groups[yStr];
+          if (mode === 'full') {
+            data[yStr] = arr.map((u:any)=> [
+              u.id,
+              u.username,
+              u.role,
+              u.displayName ?? u.name ?? u.username,
+              u.email ?? '',
+              u.rut ?? null,
+              u.isActive === false ? 0 : 1,
+              typeof u.academicYear === 'number' ? u.academicYear : (u?.createdAt ? new Date(u.createdAt).getFullYear() : activeYear),
+              u.createdAt ? new Date(u.createdAt).getTime() : Date.now(),
+              u.updatedAt ? new Date(u.updatedAt).getTime() : Date.now(),
+              u.password ?? null
+            ]);
+          } else {
+            data[yStr] = arr.map((u:any)=> [
+              u.id,
+              u.username,
+              u.role,
+              u.displayName ?? u.name ?? u.username,
+              typeof u.academicYear === 'number' ? u.academicYear : (u?.createdAt ? new Date(u.createdAt).getFullYear() : activeYear),
+              u.isActive === false ? 0 : 1
+            ]);
+          }
+        }
+        const payload = { v: 1, years, meta, data };
+        localStorage.setItem(this.KEYS.USERS_V2, JSON.stringify(payload));
+        // Compatibilidad: escribir V1 solo del año activo (compacto)
+        try {
+          const subset = groups[String(activeYear)] || [];
+          const compactActive = subset.map((u:any)=> ({
+            id: u.id,
+            username: u.username,
+            role: u.role,
+            displayName: u.displayName ?? u.name ?? u.username,
+            email: u.email ?? '',
+            rut: u.rut ?? undefined,
+            academicYear: typeof u.academicYear === 'number' ? u.academicYear : activeYear,
+            isActive: u.isActive !== false,
+            password: u.password
+          }));
+          localStorage.setItem(this.KEYS.USERS, JSON.stringify(compactActive));
+        } catch (e1b) {
+          // Último recurso: escribir sin password
+          try {
+            const subset = groups[String(activeYear)] || [];
+            const compactActive = subset.map((u:any)=> ({
+              id: u.id,
+              username: u.username,
+              role: u.role,
+              displayName: u.displayName ?? u.name ?? u.username,
+              academicYear: typeof u.academicYear === 'number' ? u.academicYear : activeYear,
+              isActive: u.isActive !== false,
+            }));
+            localStorage.setItem(this.KEYS.USERS, JSON.stringify(compactActive));
+          } catch (e1c) {
+            try { localStorage.removeItem(this.KEYS.USERS); } catch {}
+          }
+        }
+        return true;
+      } catch (e2) {
+        // Intento 3: V1 solo año activo
+        try {
+          const subset = groups[String(activeYear)] || [];
+          localStorage.setItem(this.KEYS.USERS, JSON.stringify(subset));
+          return true;
+        } catch (e3) {
+          console.error('[LocalStorageManager] No se pudo guardar usuarios por límite de cuota.', e3);
+          return false;
+        }
+      }
+    }
+  }
+
+  /**
+   * Alias seguro para obtener TODOS los usuarios (unificados).
+   * - Primero intenta leer desde la clave unificada (getUsers).
+   * - Si está vacía o falla, combina estudiantes y profesores como fallback.
+   * Esto evita errores cuando otras partes de la UI invocan getAllUsers().
+   */
+  static getAllUsers() {
+    try {
+      const unified = this.getUsers();
+      if (Array.isArray(unified) && unified.length >= 0) return unified;
+    } catch {}
+
+    // Fallback: construir una vista unificada desde estudiantes y profesores
+    try {
+      const students = this.getStudents() || [];
+      const teachers = this.getTeachers() || [];
+      const list: any[] = [];
+      const seen = new Set<string>();
+
+      const add = (u: any) => {
+        const key = String(u?.id || u?.rut || u?.username || u?.email || Math.random());
+        if (!seen.has(key)) { seen.add(key); list.push(u); }
+      };
+
+      for (const st of students) {
+        add({
+          id: st.id,
+          username: st.username,
+          role: 'student',
+          displayName: st.displayName ?? st.name ?? st.username,
+          email: st.email ?? '',
+          rut: st.rut,
+          isActive: st.isActive !== false,
+          academicYear: st.academicYear,
+          createdAt: st.createdAt ?? new Date(),
+          updatedAt: st.updatedAt ?? new Date()
+        });
+      }
+
+      for (const t of teachers) {
+        add({
+          id: t.id,
+          username: t.username,
+          role: 'teacher',
+          displayName: t.displayName ?? t.name ?? t.username,
+          email: t.email ?? '',
+          rut: t.rut,
+          isActive: t.isActive !== false,
+          academicYear: t.academicYear,
+          createdAt: t.createdAt ?? new Date(),
+          updatedAt: t.updatedAt ?? new Date()
+        });
+      }
+
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
+  // --- Estudiantes: almacenamiento compacto con fallback de cuota ---
+  // Estructura V2:
+  // {
+  //   v: 1,
+  //   years: number[],
+  //   meta: { [year: string]: 'full' | 'min' },
+  //   data: { [year: string]: any[][] } // arrays compactos por año
+  // }
   static getStudents() {
+    try {
+      const rawV2 = localStorage.getItem(this.KEYS.STUDENTS_V2);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2);
+        if (parsed && parsed.v === 1 && parsed.years && parsed.data) {
+          const result: any[] = [];
+          for (const y of parsed.years as number[]) {
+            const mode: 'full' | 'min' = parsed.meta?.[String(y)] || 'full';
+            const arr: any[][] = parsed.data[String(y)] || [];
+            for (const item of arr) {
+              if (mode === 'full') {
+                // [id, uc, un, nm, em, rut, cId, sId, y, act(0/1), ca(ms), ua(ms)]
+                const arr = item as any[];
+                const id = arr[0] as string;
+                const uc = arr[1] as string;
+                const un = arr[2] as string;
+                const nm = arr[3] as string;
+                const em = (arr[4] as string) || '';
+                const rut = arr[5] as string | undefined | null;
+                const cId = arr[6] as string | undefined | null;
+                const sId = arr[7] as string | undefined | null;
+                const yy = arr[8] as number | undefined;
+                const act = arr[9] as 0 | 1 | undefined;
+                const ca = arr[10] as number | undefined;
+                const ua = arr[11] as number | undefined;
+                result.push({
+                  id,
+                  uniqueCode: uc,
+                  username: un,
+                  name: nm,
+                  email: em || '',
+                  rut: rut || undefined,
+                  courseId: cId || undefined,
+                  sectionId: sId || undefined,
+                  academicYear: typeof yy === 'number' ? yy : undefined,
+                  role: 'student',
+                  isActive: !!act,
+                  createdAt: ca ? new Date(ca) : new Date(),
+                  updatedAt: ua ? new Date(ua) : new Date()
+                });
+              } else {
+                // modo mínimo: [id, uc, un, nm, y, sId?, cId?, act?]
+                const arr = item as any[];
+                const id = arr[0] as string;
+                const uc = arr[1] as string;
+                const un = arr[2] as string;
+                const nm = arr[3] as string;
+                const yy = arr[4] as number | undefined;
+                const sId = arr[5] as string | undefined | null;
+                const cId = arr[6] as string | undefined | null;
+                const act = arr[7] as 0 | 1 | undefined;
+                result.push({
+                  id,
+                  uniqueCode: uc,
+                  username: un,
+                  name: nm,
+                  email: '',
+                  rut: undefined,
+                  courseId: cId || undefined,
+                  sectionId: sId || undefined,
+                  academicYear: typeof yy === 'number' ? yy : undefined,
+                  role: 'student',
+                  isActive: act != null ? !!act : true,
+                  createdAt: new Date(),
+                  updatedAt: new Date()
+                });
+              }
+            }
+          }
+          return result;
+        }
+      }
+    } catch (e) {
+      console.warn('[LocalStorageManager] Fallback getStudents V1 por error V2:', e);
+    }
+    // Fallback V1
     return JSON.parse(localStorage.getItem(this.KEYS.STUDENTS) || '[]');
   }
 
   static setStudents(students: any[]) {
-    localStorage.setItem(this.KEYS.STUDENTS, JSON.stringify(students));
+    // Deduplicar por año + id (o rut/username/email) y conservar el más reciente por updatedAt
+    const byKey: Record<string, any> = {};
+    for (const st of (students || [])) {
+      const y = typeof st?.academicYear === 'number' ? st.academicYear : (st?.createdAt ? new Date(st.createdAt).getFullYear() : undefined);
+      const key = [y ?? 'NA', st?.id || '', st?.rut || '', st?.username || '', st?.email || ''].join('|');
+      const prev = byKey[key];
+      if (!prev) {
+        byKey[key] = st;
+      } else {
+        const prevU = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+        const curU = st?.updatedAt ? new Date(st.updatedAt).getTime() : 1;
+        if (curU >= prevU) byKey[key] = st;
+      }
+    }
+
+    const deduped: any[] = Object.values(byKey);
+    const groups: Record<string, any[]> = {};
+    for (const st of deduped) {
+      const y = typeof st?.academicYear === 'number' ? st.academicYear : (st?.createdAt ? new Date(st.createdAt).getFullYear() : this.getActiveAcademicYear());
+      const k = String(y);
+      if (!groups[k]) groups[k] = [];
+      groups[k].push(st);
+    }
+
+    const activeYear = this.getActiveAcademicYear();
+    const years = Object.keys(groups).map((s) => parseInt(s, 10)).sort((a, b) => a - b);
+
+    const buildPayload = (modeByYear: Record<string, 'full' | 'min'>) => {
+      const data: Record<string, any[][]> = {};
+      for (const yStr of Object.keys(groups)) {
+        const mode = modeByYear[yStr] || 'full';
+        const arr = groups[yStr];
+        if (mode === 'full') {
+          data[yStr] = arr.map((st: any) => [
+            st.id,
+            st.uniqueCode,
+            st.username,
+            st.name,
+            st.email ?? '',
+            st.rut ?? null,
+            st.courseId ?? null,
+            st.sectionId ?? null,
+            typeof st.academicYear === 'number' ? st.academicYear : (st?.createdAt ? new Date(st.createdAt).getFullYear() : activeYear),
+            st.isActive === false ? 0 : 1,
+            st.createdAt ? new Date(st.createdAt).getTime() : Date.now(),
+            st.updatedAt ? new Date(st.updatedAt).getTime() : Date.now()
+          ]);
+        } else {
+          data[yStr] = arr.map((st: any) => [
+            st.id,
+            st.uniqueCode,
+            st.username,
+            st.name,
+            typeof st.academicYear === 'number' ? st.academicYear : (st?.createdAt ? new Date(st.createdAt).getFullYear() : activeYear),
+            st.sectionId ?? null,
+            st.courseId ?? null,
+            st.isActive === false ? 0 : 1
+          ]);
+        }
+      }
+      return { v: 1, years, meta: modeByYear, data };
+    };
+
+    // Intento 1: todos los años en modo 'full'
+    let meta: Record<string, 'full' | 'min'> = {};
+    for (const yStr of Object.keys(groups)) meta[yStr] = 'full';
+    let payload = buildPayload(meta);
+    try {
+      localStorage.setItem(this.KEYS.STUDENTS_V2, JSON.stringify(payload));
+      // Liberar V1 si existiera
+      try { localStorage.removeItem(this.KEYS.STUDENTS); } catch {}
+      return;
+    } catch (e1) {
+      // Intento 2: años no activos en modo 'min'
+      try {
+        meta = {};
+        for (const yStr of Object.keys(groups)) meta[yStr] = (parseInt(yStr, 10) === activeYear) ? 'full' : 'min';
+        payload = buildPayload(meta);
+        localStorage.setItem(this.KEYS.STUDENTS_V2, JSON.stringify(payload));
+        try { localStorage.removeItem(this.KEYS.STUDENTS); } catch {}
+        console.warn('[LocalStorageManager] Estudiantes: aplicado modo mínimo para años no activos por límite de cuota.');
+        return;
+      } catch (e2) {
+        // Intento 3: solo año activo
+        try {
+          const onlyActive: Record<string, any[]> = {};
+          const activeKey = String(activeYear);
+          if (groups[activeKey]) onlyActive[activeKey] = groups[activeKey]; else {
+            // Si no hay del año activo, tomar el último año disponible
+            const last = years[years.length - 1];
+            if (last != null) onlyActive[String(last)] = groups[String(last)];
+          }
+          const meta3: Record<string, 'full' | 'min'> = {};
+          for (const yStr of Object.keys(onlyActive)) meta3[yStr] = 'full';
+          const data3Payload = (() => {
+            const data: Record<string, any[][]> = {};
+            for (const yStr of Object.keys(onlyActive)) {
+              data[yStr] = onlyActive[yStr].map((st: any) => [
+                st.id,
+                st.uniqueCode,
+                st.username,
+                st.name,
+                st.email ?? '',
+                st.rut ?? null,
+                st.courseId ?? null,
+                st.sectionId ?? null,
+                typeof st.academicYear === 'number' ? st.academicYear : (st?.createdAt ? new Date(st.createdAt).getFullYear() : activeYear),
+                st.isActive === false ? 0 : 1,
+                st.createdAt ? new Date(st.createdAt).getTime() : Date.now(),
+                st.updatedAt ? new Date(st.updatedAt).getTime() : Date.now()
+              ]);
+            }
+            return { v: 1, years: Object.keys(onlyActive).map((s) => parseInt(s, 10)), meta: meta3, data };
+          })();
+          localStorage.setItem(this.KEYS.STUDENTS_V2, JSON.stringify(data3Payload));
+          try { localStorage.removeItem(this.KEYS.STUDENTS); } catch {}
+          console.warn('[LocalStorageManager] Estudiantes: solo se conservaron datos del año activo por límite de cuota.');
+          return;
+        } catch (e3) {
+          // Último recurso: intentar V1 (puede fallar igual) o no guardar para evitar crash
+          try {
+            localStorage.setItem(this.KEYS.STUDENTS, JSON.stringify(deduped));
+          } catch (e4) {
+            console.error('[LocalStorageManager] ERROR: No se pudo guardar estudiantes por límite de cuota.', e4);
+          }
+        }
+      }
+    }
   }
 
   static getTeachers() {
@@ -137,6 +580,159 @@ export class LocalStorageManager {
 
   static setAssignments(assignments: any[]) {
     localStorage.setItem(this.KEYS.ASSIGNMENTS, JSON.stringify(assignments));
+  }
+
+  // --- Asignaciones de estudiantes: almacenamiento compacto con fallback ---
+  static getStudentAssignments() {
+    try {
+      const rawV2 = localStorage.getItem(this.KEYS.STUDENT_ASSIGNMENTS_V2);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2);
+        if (parsed && parsed.v === 1 && parsed.years && parsed.data) {
+          const res: any[] = [];
+          for (const y of parsed.years as number[]) {
+            const mode: 'full' | 'min' = parsed.meta?.[String(y)] || 'full';
+            const arr: any[][] = parsed.data[String(y)] || [];
+            for (const item of arr) {
+              const a = item as any[];
+              if (mode === 'full') {
+                // [id, stId, secId, crsId, y, act(0/1), ts(ms)]
+                res.push({
+                  id: a[0] as string,
+                  studentId: a[1] as string,
+                  sectionId: a[2] as string,
+                  courseId: a[3] as string | undefined,
+                  academicYear: a[4] as number | undefined,
+                  isActive: (a[5] as 0 | 1 | undefined) !== 0,
+                  assignedAt: a[6] ? new Date(a[6] as number).toISOString() : new Date().toISOString(),
+                });
+              } else {
+                // [id, stId, secId, y, act?]
+                res.push({
+                  id: a[0] as string,
+                  studentId: a[1] as string,
+                  sectionId: a[2] as string,
+                  courseId: undefined,
+                  academicYear: a[3] as number | undefined,
+                  isActive: (a[4] as 0 | 1 | undefined) !== 0,
+                  assignedAt: new Date().toISOString(),
+                });
+              }
+            }
+          }
+          return res;
+        }
+      }
+    } catch (e) {
+      console.warn('[LocalStorageManager] Fallback getStudentAssignments V1 por error V2:', e);
+    }
+    // Fallback V1 (array de objetos)
+    return JSON.parse(localStorage.getItem(this.KEYS.STUDENT_ASSIGNMENTS) || '[]');
+  }
+
+  static setStudentAssignments(assignments: any[]) {
+    // Deduplicar por studentId+sectionId+year conservando más reciente
+    const dedup = (() => {
+      const map = new Map<string, any>();
+      for (const a of assignments || []) {
+        if (!a || !a.studentId || !a.sectionId) continue;
+        const y = typeof a?.academicYear === 'number' ? a.academicYear : (a?.assignedAt ? new Date(a.assignedAt).getFullYear() : undefined);
+        const key = `${a.studentId}|${a.sectionId}|${y ?? ''}`;
+        const prev = map.get(key);
+        if (!prev) { map.set(key, a); continue; }
+        const prevTime = new Date(prev.assignedAt || prev.createdAt || 0).getTime();
+        const curTime = new Date(a.assignedAt || a.createdAt || 0).getTime();
+        if (curTime >= prevTime) map.set(key, a);
+      }
+      return Array.from(map.values());
+    })();
+
+    const groups: Record<string, any[]> = {};
+    for (const a of dedup) {
+      const y = typeof a?.academicYear === 'number' ? a.academicYear : (a?.assignedAt ? new Date(a.assignedAt).getFullYear() : this.getActiveAcademicYear());
+      const k = String(y);
+      if (!groups[k]) groups[k] = [];
+      groups[k].push(a);
+    }
+
+    const activeYear = this.getActiveAcademicYear();
+
+    // 1) Si el tamaño aproximado es pequeño, intentar V1; si no, saltar a V2 directamente
+    const compactV1 = dedup.map(a => ({
+      id: a.id || `sa-${a.studentId}-${a.sectionId}-${Date.now()}`,
+      studentId: a.studentId,
+      courseId: a.courseId,
+      sectionId: a.sectionId,
+      academicYear: typeof a.academicYear === 'number' ? a.academicYear : (a?.assignedAt ? new Date(a.assignedAt).getFullYear() : activeYear),
+      isActive: a.isActive !== false,
+      assignedAt: a.assignedAt || new Date().toISOString(),
+    }));
+    const approx = (() => { try { return JSON.stringify(compactV1).length; } catch { return Infinity; } })();
+    const SMALL_THRESHOLD = 1_000_000; // ~1MB
+    if (approx <= SMALL_THRESHOLD) {
+      try {
+        localStorage.setItem(this.KEYS.STUDENT_ASSIGNMENTS, JSON.stringify(compactV1));
+        return true;
+      } catch (e1) {
+        // continuar a V2
+      }
+    }
+
+  // 2) V2 por año con modo mínimo para años no activos
+      try {
+        const years = Object.keys(groups).map(s => parseInt(s, 10)).sort((a,b)=>a-b);
+        const meta: Record<string, 'full' | 'min'> = {};
+        for (const yStr of Object.keys(groups)) meta[yStr] = (parseInt(yStr,10) === activeYear) ? 'full' : 'min';
+        const data: Record<string, any[][]> = {};
+        for (const yStr of Object.keys(groups)) {
+          const mode = meta[yStr];
+          const arr = groups[yStr];
+          if (mode === 'full') {
+            data[yStr] = arr.map((a:any)=> [
+              a.id || `sa-${a.studentId}-${a.sectionId}-${Date.now()}`,
+              a.studentId,
+              a.sectionId,
+              a.courseId ?? null,
+              typeof a.academicYear === 'number' ? a.academicYear : (a?.assignedAt ? new Date(a.assignedAt).getFullYear() : activeYear),
+              a.isActive === false ? 0 : 1,
+              a.assignedAt ? new Date(a.assignedAt).getTime() : Date.now()
+            ]);
+          } else {
+            data[yStr] = arr.map((a:any)=> [
+              a.id || `sa-${a.studentId}-${a.sectionId}-${Date.now()}`,
+              a.studentId,
+              a.sectionId,
+              typeof a.academicYear === 'number' ? a.academicYear : (a?.assignedAt ? new Date(a.assignedAt).getFullYear() : activeYear),
+              a.isActive === false ? 0 : 1
+            ]);
+          }
+        }
+        const payload = { v: 1, years, meta, data };
+        localStorage.setItem(this.KEYS.STUDENT_ASSIGNMENTS_V2, JSON.stringify(payload));
+  // No escribir V1 para evitar errores de cuota; eliminar V1 si existe
+  try { localStorage.removeItem(this.KEYS.STUDENT_ASSIGNMENTS); } catch {}
+        return true;
+      } catch (e2) {
+        // 3) Último recurso: solo año activo en V1
+        try {
+          const subset = groups[String(activeYear)] || [];
+          const compactActive = subset.map((a:any)=> ({
+            id: a.id || `sa-${a.studentId}-${a.sectionId}-${Date.now()}`,
+            studentId: a.studentId,
+            courseId: a.courseId,
+            sectionId: a.sectionId,
+            academicYear: typeof a.academicYear === 'number' ? a.academicYear : activeYear,
+            isActive: a.isActive !== false,
+            assignedAt: a.assignedAt || new Date().toISOString(),
+          }));
+          localStorage.setItem(this.KEYS.STUDENT_ASSIGNMENTS, JSON.stringify(compactActive));
+          return true;
+        } catch (e3) {
+          console.error('[LocalStorageManager] No se pudo guardar asignaciones de estudiantes por límite de cuota.', e3);
+          return false;
+        }
+      }
+    
   }
 
   static getConfig() {
@@ -173,6 +769,27 @@ export class LocalStorageManager {
     });
     
     return { courses, sections, subjects };
+  }
+
+  // Año activo compartido entre pestañas (persistido por UI)
+  static getActiveAcademicYear(): number {
+    const last = localStorage.getItem('admin-last-bulk-year');
+    const y = last ? parseInt(last, 10) : NaN;
+    return !Number.isNaN(y) ? y : new Date().getFullYear();
+  }
+
+  // Filtros por año (si tienen academicYear; si no, incluye todo)
+  static filterByYear<T extends { academicYear?: number; createdAt?: string | Date }>(items: T[], year: number): T[] {
+    const target = year || this.getActiveAcademicYear();
+    return (items || []).filter((it: any) => {
+      if (typeof it?.academicYear === 'number') return it.academicYear === target;
+      // fallback por createdAt si existe
+      if (it?.createdAt) {
+        const d = new Date(it.createdAt);
+        if (!isNaN(d.getTime())) return d.getFullYear() === target;
+      }
+      return true;
+    });
   }
 }
 
@@ -238,7 +855,15 @@ export class EducationAutomation {
    */
   static forceCreateSectionsForAllCourses(translate?: (key: string) => string): { success: boolean; created: number; message: string } {
     try {
-      const courses = LocalStorageManager.getCourses();
+  const allCourses = LocalStorageManager.getCourses();
+      // Solo cursos del año activo
+      const activeYear = LocalStorageManager.getActiveAcademicYear();
+      const courses = allCourses.filter((course: any) => {
+        const cy = typeof course?.academicYear === 'number'
+          ? course.academicYear
+          : (course?.createdAt ? new Date(course.createdAt).getFullYear() : undefined);
+        return cy === activeYear;
+      });
       const existingSections = LocalStorageManager.getSections();
       const newSections = [];
       let createdCount = 0;
@@ -251,7 +876,7 @@ export class EducationAutomation {
         console.log(`Processing course: ${course.name}, level: ${course.level}`);
         
         // Verificar si ya existen secciones A y B para este curso
-        const courseSections = existingSections.filter((section: Section) => section.courseId === course.id);
+  const courseSections = existingSections.filter((section: any) => section.courseId === course.id);
         const hasASection = courseSections.some((section: Section) => section.name === 'A');
         const hasBSection = courseSections.some((section: Section) => section.name === 'B');
 
@@ -268,7 +893,8 @@ export class EducationAutomation {
       maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
-            updatedAt: new Date()
+            updatedAt: new Date(),
+            academicYear: (course as any).academicYear ?? LocalStorageManager.getActiveAcademicYear()
           };
           newSections.push(sectionA);
           createdCount++;
@@ -286,7 +912,8 @@ export class EducationAutomation {
       maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
-            updatedAt: new Date()
+            updatedAt: new Date(),
+            academicYear: (course as any).academicYear ?? LocalStorageManager.getActiveAcademicYear()
           };
           newSections.push(sectionB);
           createdCount++;
@@ -301,6 +928,7 @@ export class EducationAutomation {
         const allSections = [...existingSections, ...newSections];
         LocalStorageManager.setSections(allSections);
         console.log('FORCE MODE - Sections saved to localStorage');
+        try { window.dispatchEvent(new Event('sectionsChanged')); } catch {}
       }
 
       return {
@@ -332,24 +960,31 @@ export class EducationAutomation {
       console.log('Total courses found:', courses.length);
       console.log('Existing sections:', existingSections.length);
 
-      // Filtrar cursos de básica y media
-      const basicaMediaCourses = courses.filter((course: Course) => 
-        course.level === 'basica' || course.level === 'media'
-      );
+      // Filtrar cursos de básica y media SOLO del año activo
+      const activeYear = LocalStorageManager.getActiveAcademicYear();
+      const basicaMediaCourses = courses.filter((course: Course) => {
+        const isBasicaMedia = course.level === 'basica' || course.level === 'media';
+        if (!isBasicaMedia) return false;
+        const cAny: any = course as any;
+        const courseYear = typeof cAny?.academicYear === 'number'
+          ? cAny.academicYear
+          : (cAny?.createdAt ? new Date(cAny.createdAt).getFullYear() : undefined);
+        return courseYear === activeYear;
+      });
 
       console.log('Basica/Media courses:', basicaMediaCourses.length);
       console.log('Courses:', basicaMediaCourses.map((c: Course) => ({ name: c.name, level: c.level })));
 
       for (const course of basicaMediaCourses) {
         // Verificar si ya existen secciones A y B para este curso
-        const courseSections = existingSections.filter((section: Section) => section.courseId === course.id);
+        const courseSections = existingSections.filter((section: any) => section.courseId === course.id);
         const hasASection = courseSections.some((section: Section) => section.name === 'A');
         const hasBSection = courseSections.some((section: Section) => section.name === 'B');
 
         console.log(`Course ${course.name}: has A=${hasASection}, has B=${hasBSection}`);
 
         // Crear sección A si no existe
-    if (!hasASection) {
+        if (!hasASection) {
           const sectionA = {
             id: crypto.randomUUID(),
             uniqueCode: EducationCodeGenerator.generateSectionCode(),
@@ -359,7 +994,8 @@ export class EducationAutomation {
       maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
-            updatedAt: new Date()
+            updatedAt: new Date(),
+            academicYear: (course as any).academicYear ?? LocalStorageManager.getActiveAcademicYear()
           };
           newSections.push(sectionA);
           createdCount++;
@@ -377,7 +1013,8 @@ export class EducationAutomation {
       maxStudents: 45,
             subjects: [],
             createdAt: new Date(),
-            updatedAt: new Date()
+            updatedAt: new Date(),
+            academicYear: (course as any).academicYear ?? LocalStorageManager.getActiveAcademicYear()
           };
           newSections.push(sectionB);
           createdCount++;
@@ -391,6 +1028,7 @@ export class EducationAutomation {
       if (newSections.length > 0) {
         const allSections = [...existingSections, ...newSections];
         LocalStorageManager.setSections(allSections);
+        try { window.dispatchEvent(new Event('sectionsChanged')); } catch {}
       }
 
       return {
@@ -441,6 +1079,7 @@ export class EducationAutomation {
     try {
       const existingCourses = LocalStorageManager.getCourses();
       const newCourses = [];
+  const activeYear = LocalStorageManager.getActiveAcademicYear();
 
       // Cursos de Educación Básica
       const basicaCourses = [
@@ -455,7 +1094,13 @@ export class EducationAutomation {
 
       // Crear cursos de básica
       for (const courseName of basicaCourses) {
-        const exists = existingCourses.some((course: Course) => course.name === courseName);
+        const exists = existingCourses.some((course: Course) => {
+          const cAny: any = course as any;
+          const courseYear = typeof cAny?.academicYear === 'number'
+            ? cAny.academicYear
+            : (cAny?.createdAt ? new Date(cAny.createdAt).getFullYear() : undefined);
+          return course.name === courseName && courseYear === activeYear;
+        });
         if (!exists) {
           const newCourse = {
             id: crypto.randomUUID(),
@@ -466,7 +1111,8 @@ export class EducationAutomation {
             sections: [],
             subjects: [],
             createdAt: new Date(),
-            updatedAt: new Date()
+            updatedAt: new Date(),
+            academicYear: activeYear
           };
           newCourses.push(newCourse);
         }
@@ -474,7 +1120,13 @@ export class EducationAutomation {
 
       // Crear cursos de media
       for (const courseName of mediaCourses) {
-        const exists = existingCourses.some((course: Course) => course.name === courseName);
+        const exists = existingCourses.some((course: Course) => {
+          const cAny: any = course as any;
+          const courseYear = typeof cAny?.academicYear === 'number'
+            ? cAny.academicYear
+            : (cAny?.createdAt ? new Date(cAny.createdAt).getFullYear() : undefined);
+          return course.name === courseName && courseYear === activeYear;
+        });
         if (!exists) {
           const newCourse = {
             id: crypto.randomUUID(),
@@ -485,7 +1137,8 @@ export class EducationAutomation {
             sections: [],
             subjects: [],
             createdAt: new Date(),
-            updatedAt: new Date()
+            updatedAt: new Date(),
+            academicYear: activeYear
           };
           newCourses.push(newCourse);
         }
@@ -495,6 +1148,7 @@ export class EducationAutomation {
       if (newCourses.length > 0) {
         const allCourses = [...existingCourses, ...newCourses];
         LocalStorageManager.setCourses(allCourses);
+        try { window.dispatchEvent(new Event('coursesChanged')); } catch {}
       }
 
       return {
@@ -521,11 +1175,16 @@ export class EducationAutomation {
    */
   static recalculateSectionCounts(translate?: (key: string) => string): { success: boolean; message: string; updated: number } {
     try {
-      const students = LocalStorageManager.getStudents();
-      const sections = LocalStorageManager.getSections();
+  const activeYear = LocalStorageManager.getActiveAcademicYear();
+  const studentsAll = LocalStorageManager.getStudents();
+  const sectionsAll = LocalStorageManager.getSections();
+
+  // Filtrar por año cuando exista metadata
+  const sections = LocalStorageManager.filterByYear(sectionsAll, activeYear);
+  const students = LocalStorageManager.filterByYear(studentsAll, activeYear);
 
       // Resetear todos los contadores a 0
-      const updatedSections = sections.map((section: any) => ({
+  const updatedSections = sections.map((section: any) => ({
         ...section,
         studentCount: 0
       }));
@@ -540,8 +1199,12 @@ export class EducationAutomation {
         }
       });
 
-      // Guardar las secciones actualizadas
-      LocalStorageManager.setSections(updatedSections);
+      // Guardar solo las secciones actualizadas, manteniendo otras de otros años
+      const merged = sectionsAll.map((s: any) => {
+        const idx = updatedSections.findIndex((u: any) => u.id === s.id);
+        return idx !== -1 ? updatedSections[idx] : s;
+      });
+      LocalStorageManager.setSections(merged);
 
       return {
         success: true,
