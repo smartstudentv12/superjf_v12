@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,6 +33,7 @@ import { getAllAvailableSubjects, SubjectColor } from '@/lib/subjects-colors';
 import { SystemConfig } from '@/types/education';
 import { validateRut, cleanRut } from '@/lib/rut';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Progress } from '@/components/ui/progress';
 import { UserFormDialog } from './UserFormDialog';
 
 export default function Configuration() {
@@ -41,6 +42,29 @@ export default function Configuration() {
   const t = (key: string, fallback?: string) => {
     const v = translate(key);
     return v === key ? (fallback ?? key) : v;
+  };
+
+  // Helpers: calcular resumen de asistencia
+  const inferYearFromRows = (rows: any[]): number | undefined => {
+    for (const r of rows) {
+      const v = (r['Fecha'] ?? r['fecha'] ?? r['Date'] ?? r['date']);
+      if (v) {
+        const s = String(v);
+        const m = s.match(/^(\d{4})/);
+        if (m) return Number(m[1]);
+      }
+    }
+    return undefined;
+  };
+  const computeAttendanceSummary = (attendanceAll: any[], year: number) => {
+    const yearStr = String(year);
+    const ofYear = attendanceAll.filter(a => String(a?.date || '').startsWith(yearStr + '-'));
+    const daySet = new Set(ofYear.map(a => String(a.date).slice(0,10)));
+    const studentSet = new Set(ofYear.map(a => a.studentId));
+    const total = ofYear.length;
+    const present = ofYear.reduce((acc, a) => acc + (a.status === 'present' ? 1 : 0), 0);
+    const percent = total ? Math.round((present / total) * 100) : 0;
+    return { days: daySet.size, studentsCount: studentSet.size, total, present, percent };
   };
   const [config, setConfig] = useState<SystemConfig>({
     allowMultipleTeachersPerSubject: false,
@@ -57,6 +81,11 @@ export default function Configuration() {
   });
   const [availableYears, setAvailableYears] = useState<number[]>(() => LocalStorageManager.listYears());
   const [showResetDialog, setShowResetDialog] = useState(false);
+  // Worker para importación de asistencia
+  const attendanceWorkerRef = useRef<Worker | null>(null);
+  // Diálogo de resumen al completar importación de asistencia
+  const [showAttendanceComplete, setShowAttendanceComplete] = useState(false);
+  const [attendanceComplete, setAttendanceComplete] = useState<{ yearLabel: string; days: number; students: number; percent: number; total: number; present: number }>({ yearLabel: '', days: 0, students: 0, percent: 0, total: 0, present: 0 });
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showCreateUserDialog, setShowCreateUserDialog] = useState(false);
   // Nuevo: confirmación de importación dentro del proyecto (no Chrome)
@@ -77,6 +106,9 @@ export default function Configuration() {
   } | null>(null);
   // Control de ventana emergente para el resumen de carga Excel
   const [showExcelSummaryDialog, setShowExcelSummaryDialog] = useState(false);
+  // Progreso visual para importación de asistencia
+  const [showAttendanceProgress, setShowAttendanceProgress] = useState(false);
+  const [attendanceProgress, setAttendanceProgress] = useState({ current: 0, total: 0, created: 0, errors: 0 });
 
   // Form state for creating new user
   const [createUserFormData, setCreateUserFormData] = useState({
@@ -302,16 +334,16 @@ export default function Configuration() {
 
   const getSystemStatistics = () => {
     try {
-  const students = LocalStorageManager.getStudentsForYear(selectedYear);
+      const students = LocalStorageManager.getStudentsForYear(selectedYear);
       const teachers = LocalStorageManager.getTeachersForYear(selectedYear);
       const courses = LocalStorageManager.getCoursesForYear(selectedYear);
       const sections = LocalStorageManager.getSectionsForYear(selectedYear);
-  const subjects = LocalStorageManager.getSubjectsForYear(selectedYear);
-  const studentAssignments = LocalStorageManager.getStudentAssignmentsForYear(selectedYear);
-      
+      const subjects = LocalStorageManager.getSubjectsForYear(selectedYear);
+      const studentAssignments = LocalStorageManager.getStudentAssignmentsForYear(selectedYear);
+
       // Obtener datos adicionales
-  const administrators = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
-      
+      const administrators = JSON.parse(localStorage.getItem('smart-student-administrators') || '[]');
+
       // Conteo de asignaturas únicas por año (por nombre)
       const uniqueSubjectsCount = (() => {
         try {
@@ -334,6 +366,17 @@ export default function Configuration() {
         }
       })();
 
+      // Asistencia (global, filtrada por año)
+  let attendanceAll = LocalStorageManager.getAttendanceForYear(selectedYear);
+  let attSummary = computeAttendanceSummary(attendanceAll, selectedYear);
+  if (!attSummary.total) {
+    const sum = LocalStorageManager.getAttendanceSummary(selectedYear);
+    if (sum) {
+      const percent = sum.total ? Math.round((sum.present / sum.total) * 100) : 0;
+      attSummary = { days: sum.days, studentsCount: sum.students, total: sum.total, present: sum.present, percent } as any;
+    }
+  }
+
       return {
         totalUsers: students.length + teachers.length + administrators.length,
         students: students.length,
@@ -342,18 +385,31 @@ export default function Configuration() {
         courses: courses.length,
         sections: sections.length,
         subjects: uniqueSubjectsCount,
-        // Asignaciones: mostrar cantidad de asignaciones creadas en la pestaña "Asignaciones"
         // que corresponden a asignaciones de profesores (profesor-sección-asignatura)
         assignments: (LocalStorageManager.getTeacherAssignmentsForYear(selectedYear) || []).length,
         teacherAssignments: (LocalStorageManager.getTeacherAssignmentsForYear(selectedYear) || []).length,
         assignedStudents: students.filter((s: any) => s.courseId && s.sectionId).length,
-        assignedTeachers: teachers.filter((t: any) => t.assignedSections && t.assignedSections.length > 0).length
+        assignedTeachers: teachers.filter((t: any) => t.assignedSections && t.assignedSections.length > 0).length,
+        attendancePercent: attSummary.percent,
+        attendancePresent: attSummary.present,
+        attendanceTotal: attSummary.total,
       };
     } catch (error) {
       return {
-        totalUsers: 0, students: 0, teachers: 0, administrators: 0, courses: 0, 
-        sections: 0, subjects: 0, assignments: 0, teacherAssignments: 0,
-        assignedStudents: 0, assignedTeachers: 0
+        totalUsers: 0,
+        students: 0,
+        teachers: 0,
+        administrators: 0,
+        courses: 0,
+        sections: 0,
+        subjects: 0,
+        assignments: 0,
+        teacherAssignments: 0,
+        assignedStudents: 0,
+        assignedTeachers: 0,
+        attendancePercent: 0,
+        attendancePresent: 0,
+        attendanceTotal: 0,
       };
     }
   };
@@ -585,7 +641,7 @@ export default function Configuration() {
         taskComments: JSON.parse(localStorage.getItem('smart-student-task-comments') || '[]'),
         taskNotifications: JSON.parse(localStorage.getItem('smart-student-task-notifications') || '[]'),
   evaluations: JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]'),
-        attendance: JSON.parse(localStorage.getItem('smart-student-attendance') || '[]'),
+  attendance: LocalStorageManager.getAttendanceForYear(selectedYear),
   // ✅ NUEVO: Incluir configuraciones del calendario admin por año
         calendarConfigs,
   // ✅ NUEVO: Incluir semestres académicos (1er y 2º)
@@ -771,7 +827,7 @@ export default function Configuration() {
       if (importedData.taskComments) localStorage.setItem('smart-student-task-comments', JSON.stringify(importedData.taskComments));
       if (importedData.taskNotifications) localStorage.setItem('smart-student-task-notifications', JSON.stringify(importedData.taskNotifications));
       if (importedData.evaluations) localStorage.setItem('smart-student-evaluations', JSON.stringify(importedData.evaluations));
-      if (importedData.attendance) localStorage.setItem('smart-student-attendance', JSON.stringify(importedData.attendance));
+  if (importedData.attendance) LocalStorageManager.setAttendance(importedData.attendance);
 
       // ✅ NUEVO: Comunicaciones de profesores a estudiantes/curso-sección
       if (Array.isArray(importedData.communications)) {
@@ -1107,14 +1163,14 @@ export default function Configuration() {
       const workbook = XLSX.read(data, { type: 'array' });
       const sheetName = workbook.SheetNames[0];
       const sheet = workbook.Sheets[sheetName];
-      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: true });
 
-      const normalize = (s: string) => String(s || '')
-        .toLowerCase()
-        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .replace(/[\u00ba\u00b0]/g, '')
-        .replace(/(\d+)\s*(ro|do|to)/g, '$1')
-        .replace(/\s+/g, ' ').trim();
+        const normalize = (s: string) => String(s || '')
+          .toLowerCase()
+          .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+          .replace(/[\u00ba\u00b0]/g, '')
+          .replace(/(\d+)\s*(ro|do|to)/g, '$1')
+          .replace(/\s+/g, ' ').trim();
   const getByAliases = (obj: any, aliases: string[]) => {
         const key = Object.keys(obj).find(k => aliases.includes(k.trim().toLowerCase()));
         return key ? String(obj[key]).trim() : '';
@@ -1308,6 +1364,95 @@ export default function Configuration() {
     }
   };
 
+  // ==========================
+  // 📥 Descarga plantilla de Estudiantes (Asistencia) por año
+  // Ahora: generar UN SOLO sheet con columnas:
+  // Fecha, Nombre, RUT, Curso, Sección, Estado
+  // Filas: combinación (fecha escolar x estudiante) del año seleccionado.
+  // Nota: los días hábiles excluyen feriados, vacaciones de invierno/verano y fines de semana
+  //       cuando el calendario admin tiene showWeekends=true.
+  // ==========================
+  const downloadAttendanceStudentsTemplate = async () => {
+    try {
+      const XLSX = await import('xlsx');
+
+      // Utilidades de fecha (local)
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const keyOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const parseLocalDate = (ymd: string) => {
+        const [y, m, d] = ymd.split('-').map(Number);
+        return new Date(y, (m || 1) - 1, d || 1);
+      };
+      const inRange = (date: Date, range?: { start?: string; end?: string }) => {
+        if (!range?.start || !range?.end) return false;
+        const t = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+        const aDate = parseLocalDate(range.start);
+        const bDate = parseLocalDate(range.end);
+        const a = aDate.getTime();
+        const b = bDate.getTime();
+        const [min, max] = a <= b ? [a, b] : [b, a];
+        return t >= min && t <= max;
+      };
+      const loadCalendarConfig = (year: number) => {
+        const def = { showWeekends: true, summer: {}, winter: {}, holidays: [] as string[] } as any;
+        try {
+          const raw = localStorage.getItem(`admin-calendar-${year}`);
+          if (!raw) return def;
+          let parsed: any = null; try { parsed = JSON.parse(raw); } catch { parsed = raw; }
+          if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch {/* ignore */} }
+          return { ...def, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+        } catch {
+          return def;
+        }
+      };
+
+      const listSchoolDaysForYear = (year: number): string[] => {
+        const cfg = loadCalendarConfig(year);
+        const start = new Date(year, 0, 1);
+        const end = new Date(year, 11, 31);
+        const out: string[] = [];
+        for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+          const dayKey = keyOf(d);
+          if (cfg.holidays?.includes(dayKey)) continue; // feriado
+          if (inRange(d, cfg.summer)) continue; // vacaciones verano
+          if (inRange(d, cfg.winter)) continue; // vacaciones invierno
+          const dow = d.getDay(); // 0=Dom, 6=Sab
+          if (cfg.showWeekends && (dow === 0 || dow === 6)) continue; // fin de semana no laborable
+          out.push(dayKey);
+        }
+        return out;
+      };
+
+      // Datos de estudiantes y catálogos (por año seleccionado)
+      const students = LocalStorageManager.getStudentsForYear(selectedYear) || [];
+      const courses = LocalStorageManager.getCoursesForYear(selectedYear) || [];
+      const sections = LocalStorageManager.getSectionsForYear(selectedYear) || [];
+
+      const courseById = new Map<string, any>(courses.map((c: any) => [c.id, c]));
+      const sectionById = new Map<string, any>(sections.map((s: any) => [s.id, s]));
+
+      // ÚNICA hoja: "Asistencia <YYYY>"
+      const dates = listSchoolDaysForYear(selectedYear);
+      const headers = ["Fecha", "Nombre", "RUT", "Curso", "Sección", "Estado"];
+      const rows: any[] = [];
+      for (const date of dates) {
+        for (const s of students) {
+          const courseName = courseById.get(s.courseId)?.name || '';
+          const sectionName = sectionById.get(s.sectionId)?.name || '';
+          rows.push([date, s.name || s.displayName || '', s.rut || '', courseName, sectionName, '']);
+        }
+      }
+
+      const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, `Asistencia ${selectedYear}`);
+      XLSX.writeFile(wb, `asistencia-estudiantes-${selectedYear}.xlsx`);
+    } catch (e) {
+      console.error('Error al generar plantilla de estudiantes para asistencia:', e);
+      toast({ title: 'Error', description: 'No se pudo generar la plantilla de estudiantes', variant: 'destructive' });
+    }
+  };
+
   const handleBulkAttendanceUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -1317,7 +1462,8 @@ export default function Configuration() {
       const workbook = XLSX.read(data, { type: 'array' });
       const sheetName = workbook.SheetNames[0];
       const sheet = workbook.Sheets[sheetName];
-      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+      // raw:true para conservar seriales de Excel en fechas
+      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: true });
 
       const normalize = (s: string) => String(s || '')
         .toLowerCase()
@@ -1326,88 +1472,344 @@ export default function Configuration() {
         .replace(/(\d+)\s*(ro|do|to)/g, '$1')
         .replace(/\s+/g, ' ').trim();
       const getByAliases = (obj: any, aliases: string[]) => {
-        const key = Object.keys(obj).find(k => aliases.includes(k.trim().toLowerCase()));
-        return key ? String(obj[key]).trim() : '';
+        const key = Object.keys(obj).find(k => aliases.includes(String(k).trim().toLowerCase()));
+        if (!key) return '';
+        return (obj as any)[key]; // devolver crudo (puede ser número para fecha Excel)
       };
 
   const courses: any[] = LocalStorageManager.getCoursesForYear(selectedYear);
   const sections: any[] = LocalStorageManager.getSectionsForYear(selectedYear);
   const students: any[] = LocalStorageManager.getStudentsForYear(selectedYear);
-      const attendance: any[] = JSON.parse(localStorage.getItem('smart-student-attendance') || '[]');
+  // Cargar asistencia global para compatibilidad, pero preferir por año cuando se guarda
+  const attendance: any[] = LocalStorageManager.getAttendance();
 
-      const studentByUsername = new Map(students.map((s: any) => [String(s.username || '').toLowerCase(), s]));
+  const studentByUsername = new Map(students.map((s: any) => [normalize(String(s.username || '')), s]));
+  const studentByRut = new Map(students.map((s: any) => [String(s.rut ? cleanRut(String(s.rut)) : ''), s]));
+  const courseByName = new Map(courses.map((c: any) => [normalize(String(c.name || '')), c]));
+      // Índice rápido de secciones por (courseId:nombre)
+      const sectionByCourseAndName = new Map(
+        sections.map((sec: any) => [
+          `${sec.courseId}:${normalize(String(sec.name || ''))}`,
+          sec
+        ])
+      );
+  // (Índice se construye más abajo)
       const statusMap: Record<string,string> = {
         'present':'present','presente':'present','p':'present',
         'absent':'absent','ausente':'absent','a':'absent',
         'late':'late','atraso':'late','tarde':'late','l':'late'
       };
-      const makeDateISO = (s: string) => {
-        const v = String(s || '').trim();
+      const excelSerialToISO = (n: number) => {
+        const excelEpoch = new Date(Date.UTC(1899, 11, 30));
+        const ms = Math.round(n * 24 * 60 * 60 * 1000);
+        const d = new Date(excelEpoch.getTime() + ms);
+        const yyyy = d.getUTCFullYear();
+        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(d.getUTCDate()).padStart(2, '0');
+        return `${yyyy}-${mm}-${dd}T00:00:00.000Z`;
+      };
+      const makeDateISO = (val: any) => {
+        if (val === undefined || val === null) return undefined;
+        if (typeof val === 'number' && isFinite(val)) return excelSerialToISO(val);
+        const v = String(val || '').trim();
         if (!v) return undefined;
-        const d = new Date(v);
-        if (!isNaN(d.getTime())) return d.toISOString();
         const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
         if (m) return new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00`).toISOString();
+        const d = new Date(v);
+        if (!isNaN(d.getTime())) return d.toISOString();
         return undefined;
       };
 
-      let created = 0;
-      const errors: string[] = [];
+  let created = 0;
+  let errorsCount = 0;
 
-      let rowIndex = 1;
-      for (const row of rows) {
-        rowIndex++;
-        const dateStr = getByAliases(row, ['date','fecha']);
-        const courseName = getByAliases(row, ['course','curso']);
-        const sectionName = getByAliases(row, ['section','seccion','sección']);
-        const studentUsername = getByAliases(row, ['studentusername','usuario','alumno']);
-        const statusRaw = getByAliases(row, ['status','estado']);
-        const comment = getByAliases(row, ['comment','comentario','observacion','observación']);
+      // Intentar usar Web Worker para acelerar
+      const total = rows.length;
+      setShowAttendanceProgress(true);
+      setAttendanceProgress({ current: 0, total, created: 0, errors: 0 });
 
-        if (!dateStr || !courseName || !sectionName || !studentUsername || !statusRaw) {
-          errors.push(`Fila ${rowIndex}: faltan campos requeridos (date, course, section, studentUsername, status)`);
-          continue;
+      // Preparar catálogos "slim" para el worker
+      const studentsSlim = students.map((s: any) => ({
+        id: s.id,
+        nameNorm: String((s.name || s.displayName || '')).toLowerCase(),
+        usernameNorm: String(s.username || '').toLowerCase(),
+        rutClean: String(s.rut ? cleanRut(String(s.rut)) : ''),
+        courseId: s.courseId,
+        sectionId: s.sectionId,
+      }));
+      const coursesSlim = courses.map((c: any) => ({ id: c.id, nameNorm: String(c.name || '').toLowerCase() }));
+      const sectionsSlim = sections.map((sec: any) => ({ id: sec.id, courseId: sec.courseId, nameNorm: String(sec.name || '').toLowerCase() }));
+
+      // Índice de asistencia existente por (YYYY-MM-DD:studentId)
+      const attIndex = new Map<string, number>();
+      attendance.forEach((a: any, idx: number) => {
+        if (a?.date && a?.studentId) {
+          attIndex.set(`${String(a.date).slice(0,10)}:${a.studentId}`, idx);
         }
-        const course = courses.find((c: any) => normalize(c.name) === normalize(courseName));
-        if (!course) { errors.push(`Fila ${rowIndex}: curso no encontrado "${courseName}"`); continue; }
-        const section = sections.find((s: any) => s.courseId === course.id && normalize(s.name) === normalize(sectionName));
-        if (!section) { errors.push(`Fila ${rowIndex}: sección no encontrada "${sectionName}" en ${course.name}`); continue; }
-        const student = studentByUsername.get(normalize(studentUsername));
-        if (!student) { errors.push(`Fila ${rowIndex}: estudiante no encontrado "${studentUsername}"`); continue; }
-        const status = statusMap[normalize(statusRaw)];
-        if (!status) { errors.push(`Fila ${rowIndex}: estado inválido "${statusRaw}"`); continue; }
-        const dateISO = makeDateISO(dateStr);
-        if (!dateISO) { errors.push(`Fila ${rowIndex}: fecha inválida "${dateStr}"`); continue; }
+      });
 
-        // evitar duplicados por (date, studentId, sectionId)
-        const dupIndex = attendance.findIndex((a: any) => a.date?.slice(0,10) === dateISO.slice(0,10) && a.studentId === student.id && a.sectionId === section.id);
-        const record = {
-          id: dupIndex >= 0 ? attendance[dupIndex].id : `att-${student.id}-${section.id}-${dateISO.slice(0,10)}`,
-          date: dateISO,
-          courseId: course.id,
-          sectionId: section.id,
-          studentId: student.id,
-          status,
-          comment: comment || undefined,
-          createdAt: dupIndex >= 0 ? attendance[dupIndex].createdAt : new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        };
-        if (dupIndex >= 0) {
-          attendance[dupIndex] = record;
-        } else {
-          attendance.push(record);
-          created++;
+      // Crear worker dinámicamente si no existe
+      if (!attendanceWorkerRef.current) {
+        try {
+          attendanceWorkerRef.current = new Worker(new URL('../../../workers/attendance-import.worker.ts', import.meta.url), { type: 'module' });
+        } catch (err) {
+          console.warn('No se pudo instanciar worker, se usará fallback en hilo principal:', err);
         }
       }
 
-      localStorage.setItem('smart-student-attendance', JSON.stringify(attendance));
-      try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { created } })); } catch {}
+      const runOnMainThreadFallback = async () => {
+        // Fallback: procesar de forma batcheada como antes
+        let created = 0;
+        let errorsCount = 0;
+        const normalize = (s: string) => String(s || '')
+          .toLowerCase()
+          .normalize('NFD').replace(/[ -\u036f]/g, '')
+          .replace(/[\u00ba\u00b0]/g, '')
+          .replace(/(\d+)\s*(ro|do|to)/g, '$1')
+          .replace(/\s+/g, ' ').trim();
+        const courseByName = new Map(courses.map((c: any) => [normalize(String(c.name || '')), c]));
+        const sectionByCourseAndName = new Map(
+          sections.map((sec: any) => [ `${sec.courseId}:${normalize(String(sec.name || ''))}`, sec ])
+        );
+        const studentByUsername = new Map(students.map((s: any) => [normalize(String(s.username || '')), s]));
+        const studentByRut = new Map(students.map((s: any) => [String(s.rut ? cleanRut(String(s.rut)) : ''), s]));
 
-      toast({ title: 'Asistencia actualizada', description: `Registros nuevos: ${created}. Errores: ${errors.length}` , variant: errors.length ? 'destructive' : 'default' });
-      if (errors.length) console.warn('[ATTENDANCE IMPORT] Detalles:', errors);
-      event.target.value = '';
+        const statusMap: Record<string,string> = {
+          'present':'present','presente':'present','p':'present',
+          'absent':'absent','ausente':'absent','a':'absent',
+          'late':'late','atraso':'late','tarde':'late','l':'late'
+        };
+        const excelSerialToISO = (n: number) => {
+          const excelEpoch = new Date(Date.UTC(1899, 11, 30));
+          const ms = Math.round(n * 24 * 60 * 60 * 1000);
+          const d = new Date(excelEpoch.getTime() + ms);
+          const yyyy = d.getUTCFullYear();
+          const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+          const dd = String(d.getUTCDate()).padStart(2, '0');
+          return `${yyyy}-${mm}-${dd}T00:00:00.000Z`;
+        };
+        const makeDateISO = (val: any) => {
+          if (val === undefined || val === null) return undefined;
+          if (typeof val === 'number' && isFinite(val)) return excelSerialToISO(val);
+          const v = String(val || '').trim();
+          if (!v) return undefined;
+          const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+          if (m) return new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00`).toISOString();
+          const d = new Date(v);
+          if (!isNaN(d.getTime())) return d.toISOString();
+          return undefined;
+        };
+
+        const BATCH = 2000;
+        for (let start = 0; start < total; start += BATCH) {
+          const end = Math.min(start + BATCH, total);
+          for (let i = start; i < end; i++) {
+            const row = rows[i];
+            const dateRaw = getByAliases(row, ['date','fecha']);
+            const courseRaw = getByAliases(row, ['course','curso']);
+            const sectionRaw = getByAliases(row, ['section','seccion','sección']);
+            const usernameRaw = getByAliases(row, ['studentusername','usuario','alumno','username']);
+            const nameRaw = getByAliases(row, ['name','nombre']);
+            const rutRaw = getByAliases(row, ['rut']);
+            const statusRaw = getByAliases(row, ['status','estado']);
+            const comment = String(getByAliases(row, ['comment','comentario','observacion','observación']) || '').trim();
+
+            const dateISO = makeDateISO(dateRaw);
+            if (!dateISO) { errorsCount++; continue; }
+
+            let course = undefined as any;
+            let section = undefined as any;
+            const courseName = String(courseRaw || '').trim();
+            const sectionName = String(sectionRaw || '').trim();
+            if (courseName) course = courseByName.get(normalize(courseName));
+            if (course && sectionName) section = sectionByCourseAndName.get(`${course.id}:${normalize(sectionName)}`);
+
+            let student: any | undefined;
+            const rutCleanVal = rutRaw ? cleanRut(String(rutRaw)) : '';
+            if (rutCleanVal && studentByRut.has(rutCleanVal)) {
+              student = studentByRut.get(rutCleanVal);
+            } else if (usernameRaw) {
+              student = studentByUsername.get(normalize(String(usernameRaw)));
+            }
+            if (!student && course && section && nameRaw) {
+              const nameKey = normalize(String(nameRaw));
+              student = students.find((s: any) => normalize(String(s.name||'')) === nameKey && s.sectionId === section.id);
+            }
+            if (!course && student?.courseId) course = courses.find((c: any) => c.id === student.courseId);
+            if (!course) { errorsCount++; continue; }
+            if (!section) {
+              if (sectionName) section = sections.find((s: any) => s.courseId === course.id && normalize(String(s.name)) === normalize(sectionName));
+              if (!section && student?.sectionId) {
+                const secCandidate = sections.find((s: any) => s.id === student.sectionId);
+                if (secCandidate && secCandidate.courseId === course.id) section = secCandidate;
+              }
+            }
+            if (!student && course && section && nameRaw) {
+              const nameKey2 = normalize(String(nameRaw));
+              student = students.find((s: any) => normalize(String(s.name||'')) === nameKey2 && s.sectionId === section.id);
+            }
+            if (!student) { errorsCount++; continue; }
+            if (!section) { errorsCount++; continue; }
+            const status = statusMap[normalize(String(statusRaw || ''))];
+            if (!status) { errorsCount++; continue; }
+
+            const key = `${dateISO.slice(0,10)}:${student.id}`;
+            const dupIndex = attIndex.has(key) ? (attIndex.get(key) as number) : -1;
+            const record = {
+              id: dupIndex >= 0 ? attendance[dupIndex].id : `att-${student.id}-${section.id}-${dateISO.slice(0,10)}`,
+              date: dateISO,
+              courseId: course.id,
+              sectionId: section.id,
+              studentId: student.id,
+              status,
+              comment: comment || undefined,
+              createdAt: dupIndex >= 0 ? attendance[dupIndex].createdAt : new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            };
+            if (dupIndex >= 0) {
+              attendance[dupIndex] = record;
+            } else {
+              attendance.push(record);
+              attIndex.set(key, attendance.length - 1);
+              created++;
+            }
+          }
+          setAttendanceProgress({ current: end, total, created, errors: errorsCount });
+          await new Promise(res => setTimeout(res, 0));
+        }
+        return { created, errorsCount };
+      };
+
+      let resultCreated = 0;
+      let resultErrors = 0;
+
+      if (attendanceWorkerRef.current) {
+        const w = attendanceWorkerRef.current;
+        const onMessage = (evt: MessageEvent) => {
+          const { type } = evt.data || {};
+          if (type === 'progress') {
+            const { processed, total, created, errors } = evt.data;
+            setAttendanceProgress({ current: processed, total, created, errors });
+          } else if (type === 'done') {
+            const { created, errors, results } = evt.data;
+            resultCreated = created || 0;
+            resultErrors = errors || 0;
+            // Merge results en O(1) por clave
+            for (const item of results as any[]) {
+              const { key, record } = item;
+              const dupIndex = attIndex.has(key) ? (attIndex.get(key) as number) : -1;
+              if (dupIndex >= 0) {
+                attendance[dupIndex] = record;
+              } else {
+                attendance.push(record);
+                attIndex.set(key, attendance.length - 1);
+              }
+            }
+            finalize();
+          } else if (type === 'error') {
+            console.warn('Worker error, usar fallback principal:', evt.data?.message);
+            cleanup();
+            runOnMainThreadFallback().then(({ created, errorsCount }) => {
+              resultCreated = created;
+              resultErrors = errorsCount;
+              finalize();
+            });
+          }
+        };
+        const cleanup = () => {
+          try { w.removeEventListener('message', onMessage as any); } catch {}
+        };
+        const finalize = () => {
+          cleanup();
+          // Guardar segmentado por año para evitar sobreescritura y límites
+          try {
+            const yearFromData = inferYearFromRows(rows) || selectedYear;
+            const sliceYear = attendance.filter(a => String(a?.date || '').startsWith(String(yearFromData) + '-'));
+            // Liberar clave legacy global si existe para ganar espacio
+            LocalStorageManager.purgeLegacyGlobalAttendance();
+            LocalStorageManager.setAttendanceForYear(yearFromData, sliceYear);
+          } catch (e) {
+            console.warn('Quota while saving attendance, attempting chunked write failed:', e);
+            toast({ title: 'Advertencia', description: 'El almacenamiento de asistencia alcanzó el límite del navegador.', variant: 'destructive' });
+            try {
+              const yearFromData = inferYearFromRows(rows) || selectedYear;
+              const ofYear = attendance.filter(a => String(a?.date || '').startsWith(String(yearFromData) + '-'));
+              const daySet = new Set(ofYear.map(a => String(a.date).slice(0,10)));
+              const studentSet = new Set(ofYear.map(a => a.studentId));
+              const total = ofYear.length;
+              const present = ofYear.reduce((acc, a) => acc + (a.status === 'present' ? 1 : 0), 0);
+              LocalStorageManager.setAttendanceSummary(yearFromData, { days: daySet.size, students: studentSet.size, total, present });
+            } catch {}
+          }
+          try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { created: resultCreated } })); } catch {}
+          // Calcular estadísticas de asistencia
+          const yearFromData = inferYearFromRows(rows) || selectedYear;
+          const ofYear = LocalStorageManager.getAttendanceForYear(yearFromData);
+          let { days, studentsCount, percent, total, present } = computeAttendanceSummary(ofYear, yearFromData);
+          if (!total) {
+            const sum = LocalStorageManager.getAttendanceSummary(yearFromData);
+            if (sum) {
+              days = sum.days; const students = sum.students; total = sum.total; present = sum.present;
+              percent = total ? Math.round((present / total) * 100) : 0;
+              setAttendanceComplete({ yearLabel: String(yearFromData), days, students, percent, total, present });
+            } else {
+              setAttendanceComplete({ yearLabel: String(yearFromData), days, students: studentsCount, percent, total, present });
+            }
+          } else {
+            setAttendanceComplete({ yearLabel: String(yearFromData), days, students: studentsCount, percent, total, present });
+          }
+          setShowAttendanceProgress(false);
+          setShowAttendanceComplete(true);
+          try { event.target.value = ''; } catch {}
+        };
+        w.addEventListener('message', onMessage as any);
+        // Enviar payload
+        w.postMessage({ rows, studentsSlim, coursesSlim, sectionsSlim, batchSize: 5000 });
+      } else {
+  const { created, errorsCount } = await runOnMainThreadFallback();
+        resultCreated = created;
+        resultErrors = errorsCount;
+        try {
+          const yearFromData = inferYearFromRows(rows) || selectedYear;
+          const sliceYear = attendance.filter(a => String(a?.date || '').startsWith(String(yearFromData) + '-'));
+          LocalStorageManager.purgeLegacyGlobalAttendance();
+          LocalStorageManager.setAttendanceForYear(yearFromData, sliceYear);
+        } catch (e) {
+          console.warn('Quota while saving attendance, attempting chunked write failed:', e);
+          toast({ title: 'Advertencia', description: 'El almacenamiento de asistencia alcanzó el límite del navegador.', variant: 'destructive' });
+          try {
+            const yearFromData = inferYearFromRows(rows) || selectedYear;
+            const ofYear = attendance.filter(a => String(a?.date || '').startsWith(String(yearFromData) + '-'));
+            const daySet = new Set(ofYear.map(a => String(a.date).slice(0,10)));
+            const studentSet = new Set(ofYear.map(a => a.studentId));
+            const total = ofYear.length;
+            const present = ofYear.reduce((acc, a) => acc + (a.status === 'present' ? 1 : 0), 0);
+            LocalStorageManager.setAttendanceSummary(yearFromData, { days: daySet.size, students: studentSet.size, total, present });
+          } catch {}
+        }
+        try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { created } })); } catch {}
+  // Calcular estadísticas de asistencia
+  const yearFromData = inferYearFromRows(rows) || selectedYear;
+  const ofYear = LocalStorageManager.getAttendanceForYear(yearFromData);
+  let { days, studentsCount, percent, total, present } = computeAttendanceSummary(ofYear, yearFromData);
+  if (!total) {
+    const sum = LocalStorageManager.getAttendanceSummary(yearFromData);
+    if (sum) {
+      const percent2 = sum.total ? Math.round((sum.present / sum.total) * 100) : 0;
+      setAttendanceComplete({ yearLabel: String(yearFromData), days: sum.days, students: sum.students, percent: percent2, total: sum.total, present: sum.present });
+    } else {
+      setAttendanceComplete({ yearLabel: String(yearFromData), days, students: studentsCount, percent, total, present });
+    }
+  } else {
+    setAttendanceComplete({ yearLabel: String(yearFromData), days, students: studentsCount, percent, total, present });
+  }
+  setShowAttendanceProgress(false);
+  setShowAttendanceComplete(true);
+        try { event.target.value = ''; } catch {}
+      }
     } catch (e) {
       console.error('Error al importar asistencia:', e);
+      setShowAttendanceProgress(false);
       toast({ title: 'Error al importar', description: 'Revisa el formato del archivo. Usa la plantilla recomendada.', variant: 'destructive' });
       try { event.target.value = ''; } catch {}
     }
@@ -1903,8 +2305,15 @@ export default function Configuration() {
       }
 
       // Persistir cambios
-  LocalStorageManager.setStudentsForYear(selectedYear, students);
-  LocalStorageManager.setTeachersForYear(selectedYear, teachers);
+  try { LocalStorageManager.setStudentsForYear(selectedYear, students); }
+  catch (e) {
+    console.error('Quota when saving students:', e);
+    toast({ title: 'Almacenamiento casi lleno', description: 'No se pudieron guardar todos los estudiantes por límite del navegador. Intenta dividir el archivo o limpiar datos.', variant: 'destructive' });
+  }
+  try { LocalStorageManager.setTeachersForYear(selectedYear, teachers); }
+  catch (e) {
+    console.error('Quota when saving teachers:', e);
+  }
       localStorage.setItem('smart-student-administrators', JSON.stringify(admins));
       // Deduplicar usuarios por RUT o username/email + rol para evitar múltiples entradas por filas repetidas
       const dedupMap = new Map<string, any>();
@@ -1916,7 +2325,8 @@ export default function Configuration() {
         if (!dedupMap.has(key)) dedupMap.set(key, u);
       }
       const uniqueUsers = Array.from(dedupMap.values());
-    localStorage.setItem('smart-student-users', JSON.stringify(uniqueUsers));
+  try { localStorage.setItem('smart-student-users', JSON.stringify(uniqueUsers)); }
+  catch (e) { console.warn('Quota when saving users:', e); }
   LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, teacherAssignments);
   try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'bulk-import-excel-initial' } })); } catch {}
 
@@ -2156,7 +2566,7 @@ export default function Configuration() {
       localStorage.removeItem('smart-student-task-comments');
   localStorage.removeItem('smart-student-evaluations');
   localStorage.removeItem('smart-student-evaluation-results');
-  localStorage.removeItem('smart-student-attendance');
+  LocalStorageManager.clearAttendance();
 
       // ✅ NUEVO: Eliminar presentaciones por usuario (todas las claves smart-student-slides-*)
       try {
@@ -2616,7 +3026,7 @@ export default function Configuration() {
       </div>
 
       {/* System Statistics */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium flex items-center">
@@ -2658,6 +3068,22 @@ export default function Configuration() {
             <div className="text-2xl font-bold">{stats.assignments}</div>
             <div className="text-xs text-muted-foreground mt-1">
               {translate('configAssignedText')?.replace('{{students}}', String(stats.assignedStudents)).replace('{{teachers}}', String(stats.assignedTeachers)) || `${stats.assignedStudents} est. asignados, ${stats.assignedTeachers} prof. asignados`}
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Nueva tarjeta: Asistencia % (filtrada por año) */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-medium flex items-center">
+              <CheckCircle className="w-4 h-4 mr-2" />
+              {translate('configAttendanceTitle') || 'Asistencia %'}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">{(stats.attendancePercent ?? 0)}%</div>
+            <div className="text-xs text-muted-foreground mt-1">
+              {(stats.attendancePresent ?? 0)} / {(stats.attendanceTotal ?? 0)} ({translate('configAttendanceRecords') || 'presentes / total'})
             </div>
           </CardContent>
         </Card>
@@ -2863,6 +3289,25 @@ export default function Configuration() {
               </Button>
             </div>
 
+            {/* Ventana de progreso: Carga masiva Asistencia */}
+            <Dialog open={showAttendanceProgress}>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>{t('attendanceImportProgressTitle','Importando asistencia')}</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-3">
+                  <div className="text-sm text-muted-foreground">
+                    {attendanceProgress.current}/{attendanceProgress.total} filas
+                  </div>
+                  <Progress value={attendanceProgress.total ? Math.round((attendanceProgress.current/attendanceProgress.total)*100) : 0} />
+                  <div className="text-xs text-muted-foreground flex justify-between">
+                    <span>{t('created','Creados')}: {attendanceProgress.created}</span>
+                    <span>{t('errors','Errores')}: {attendanceProgress.errors}</span>
+                  </div>
+                </div>
+              </DialogContent>
+            </Dialog>
+
             {/* Import Data */}
             <div className="p-4 border border-green-200 rounded-lg">
               <h4 className="font-medium mb-2 flex items-center text-green-600">
@@ -2985,46 +3430,7 @@ export default function Configuration() {
               </Button>
             </div>
 
-            {/* ✅ NUEVO: Reasignar Estudiantes por año */}
-            <div className="p-4 border border-blue-200 rounded-lg">
-              <h4 className="font-medium mb-2 flex items-center text-blue-600">
-                <GraduationCap className="w-4 h-4 mr-2" />
-                {translate('configReassignStudentsTitle') || 'Reasignar Estudiantes'}
-              </h4>
-              <p className="text-sm text-muted-foreground mb-3">
-                {translate('configReassignStudentsDesc') || 'Vincula estudiantes a cursos y secciones existentes para el año seleccionado, usando curso activo y letra cuando sea posible.'}
-              </p>
-              <Button
-                onClick={() => {
-                  try {
-                    const res = EducationAutomation.reassignStudentsToExistingSections?.(selectedYear);
-                    const reassigned = Number(res?.reassigned || 0);
-                    toast({
-                      title: translate('configReassignStudentsSuccess') || 'Reasignación completada',
-                      description: `${reassigned} ${translate('configReassignedCount') || 'estudiantes reasignados'} (${selectedYear})`,
-                      variant: 'default'
-                    });
-                    try {
-                      window.dispatchEvent(new CustomEvent('usersUpdated', { detail: { action: 'reassign-students', year: selectedYear, reassigned } }));
-                      window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'reassign-students', year: selectedYear, reassigned } }));
-                      window.dispatchEvent(new CustomEvent('sectionsChanged', { detail: { source: 'reassign-students', year: selectedYear } }));
-                    } catch {}
-                  } catch (e) {
-                    console.error('[REASSIGN STUDENTS] Error:', e);
-                    toast({
-                      title: translate('configReassignStudentsError') || 'Error al reasignar',
-                      description: translate('configReassignStudentsErrorDesc') || 'No se pudo completar la reasignación de estudiantes',
-                      variant: 'destructive'
-                    });
-                  }
-                }}
-                variant="outline"
-                className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
-              >
-                <GraduationCap className="w-4 h-4 mr-2" />
-                {translate('configReassignStudentsButton') || 'Reasignar ahora'}
-              </Button>
-            </div>
+            {/* (Sección de Reasignar Estudiantes eliminada) */}
             {/* Cierre primera fila */}
           </div>
 
@@ -3390,13 +3796,61 @@ export default function Configuration() {
               {translate('configBulkAttendanceDesc') || 'Record attendance by student, date and section. States: present, absent, tardy.'}
             </p>
             <input type="file" accept=".xlsx,.xls" onChange={handleBulkAttendanceUpload} className="hidden" id="excel-attendance-file" />
+            {/* Progreso de importación de asistencia */}
+            <Dialog open={showAttendanceProgress} onOpenChange={setShowAttendanceProgress}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>{t('attendanceImportProgress','Importando asistencia')}</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-3">
+                  <div className="text-sm text-muted-foreground">
+                    {attendanceProgress.current}/{attendanceProgress.total} · {t('created','creados')}: {attendanceProgress.created} · {t('errors','errores')}: {attendanceProgress.errors}
+                  </div>
+                  <Progress value={attendanceProgress.total ? Math.round((attendanceProgress.current/attendanceProgress.total)*100) : 0} />
+                  <div className="flex justify-end">
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        try {
+                          attendanceWorkerRef.current?.terminate?.();
+                        } catch {}
+                        attendanceWorkerRef.current = null;
+                        setShowAttendanceProgress(false);
+                      }}
+                    >
+                      {t('cancel','Cancelar')}
+                    </Button>
+                  </div>
+                </div>
+              </DialogContent>
+            </Dialog>
+            {/* Diálogo de Carga Completada (Resumen) */}
+            <Dialog open={showAttendanceComplete} onOpenChange={setShowAttendanceComplete}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>{t('attendanceImportDone','Carga Completada')}</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-2 text-sm">
+                  <div><strong>{t('year','Año')}:</strong> {attendanceComplete.yearLabel}</div>
+                  <div><strong>{t('days','Cantidad Días')}:</strong> {attendanceComplete.days}</div>
+                  <div><strong>{t('students','Cantidad Estudiantes')}:</strong> {attendanceComplete.students}</div>
+                  <div><strong>{t('attendancePercent','% Asistencia')}:</strong> {attendanceComplete.percent}% ({attendanceComplete.present}/{attendanceComplete.total})</div>
+                </div>
+                <div className="flex justify-end pt-2">
+                  <Button onClick={() => setShowAttendanceComplete(false)}>{t('close','Cerrar')}</Button>
+                </div>
+              </DialogContent>
+            </Dialog>
             <div className="mt-auto">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-8">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 mt-8">
                 <Button onClick={downloadAttendanceTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
-                <Download className="w-4 h-4 mr-2" /> {translate('configDownloadTemplate') || 'Download template'}
+                  <Download className="w-4 h-4 mr-2" /> {t('configDownloadTemplateShort','Download')}
                 </Button>
                 <Button onClick={() => document.getElementById('excel-attendance-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
-                <Upload className="w-4 h-4 mr-2" /> {translate('configUploadAttendanceExcel') || 'Upload attendance Excel'}
+                  <Upload className="w-4 h-4 mr-2" /> {t('configUploadAttendanceShort','Upload Excel')}
+                </Button>
+                <Button onClick={downloadAttendanceStudentsTemplate} variant="outline" className="h-11 border-indigo-300 text-indigo-700 hover:bg-indigo-50 hover:text-indigo-800 dark:border-indigo-500 dark:text-indigo-300 dark:hover:bg-indigo-900/40 dark:hover:text-indigo-200">
+                  <Download className="w-4 h-4 mr-2" /> {t('configDownloadStudentsTemplate','Download Students')}
                 </Button>
               </div>
             </div>

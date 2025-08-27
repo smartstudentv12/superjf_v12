@@ -1574,5 +1574,11 @@
     "close": "Cerrar",
     "unreadCommunication": "Sin leer",
     "readCommunication": "Leído",
-    "readByYou": "Leído por ti"
+    "readByYou": "Leído por ti",
+
+    "configDownloadTemplateShort": "Descargar",
+    "configUploadAttendanceShort": "Subir Excel",
+    "configDownloadStudentsTemplate": "Descargar estudiantes"
+    , "configAttendanceTitle": "Asistencia %",
+    "configAttendanceRecords": "presentes / total"
 }

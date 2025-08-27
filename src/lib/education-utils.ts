@@ -88,10 +88,141 @@ export class LocalStorageManager {
     STUDENTS: 'smart-student-students',
     TEACHERS: 'smart-student-teachers',
     ASSIGNMENTS: 'smart-student-assignments',
+  ATTENDANCE: 'smart-student-attendance',
     CONFIG: 'smart-student-config',
     TEACHER_ASSIGNMENTS: 'smart-student-teacher-assignments',
     STUDENT_ASSIGNMENTS: 'smart-student-student-assignments'
   };
+
+  // Large item storage (chunking) to avoid localStorage quota errors
+  private static readonly CHUNK_SUFFIX = '__part_';
+  private static readonly CHUNKS_META_SUFFIX = '__parts';
+  private static readonly STORAGE_WHERE_SUFFIX = '__where'; // 'local' | 'session'
+  private static readonly CHUNK_SIZE = 500_000; // ~500k chars per chunk (~1MB UTF-16)
+
+  private static removeLargeItem(baseKey: string) {
+    // Remove from localStorage
+    try { localStorage.removeItem(baseKey); } catch {}
+    try {
+      const partsStr = localStorage.getItem(baseKey + this.CHUNKS_META_SUFFIX);
+      const total = partsStr ? parseInt(partsStr, 10) : 0;
+      for (let i = 0; i < total; i++) {
+        try { localStorage.removeItem(baseKey + this.CHUNK_SUFFIX + i); } catch {}
+      }
+      if (partsStr) localStorage.removeItem(baseKey + this.CHUNKS_META_SUFFIX);
+      try { localStorage.removeItem(baseKey + this.STORAGE_WHERE_SUFFIX); } catch {}
+    } catch {}
+    // Remove from sessionStorage as well
+    try { sessionStorage.removeItem(baseKey); } catch {}
+    try {
+      const partsStr = sessionStorage.getItem(baseKey + this.CHUNKS_META_SUFFIX);
+      const total = partsStr ? parseInt(partsStr, 10) : 0;
+      for (let i = 0; i < total; i++) {
+        try { sessionStorage.removeItem(baseKey + this.CHUNK_SUFFIX + i); } catch {}
+      }
+      if (partsStr) sessionStorage.removeItem(baseKey + this.CHUNKS_META_SUFFIX);
+      try { sessionStorage.removeItem(baseKey + this.STORAGE_WHERE_SUFFIX); } catch {}
+    } catch {}
+  }
+
+  // Attempt to write using chunked strategy to the provided storage area.
+  private static tryWriteChunked(storage: Storage, baseKey: string, value: string, initialSize: number): boolean {
+    // Cleanup any previous entries in this storage
+    try {
+      storage.removeItem(baseKey);
+      const partsStr = storage.getItem(baseKey + this.CHUNKS_META_SUFFIX);
+      const total = partsStr ? parseInt(partsStr, 10) : 0;
+      for (let i = 0; i < total; i++) {
+        try { storage.removeItem(baseKey + this.CHUNK_SUFFIX + i); } catch {}
+      }
+      if (partsStr) storage.removeItem(baseKey + this.CHUNKS_META_SUFFIX);
+    } catch {}
+
+    let size = Math.max(8_000, Math.min(initialSize, this.CHUNK_SIZE));
+    for (let attempts = 0; attempts < 6; attempts++) { // reduce up to ~6 times
+      const total = Math.ceil(value.length / size);
+      try {
+        for (let i = 0; i < total; i++) {
+          const slice = value.slice(i * size, (i + 1) * size);
+          storage.setItem(baseKey + this.CHUNK_SUFFIX + i, slice);
+        }
+        storage.setItem(baseKey + this.CHUNKS_META_SUFFIX, String(total));
+        // mark where it's stored if using session
+        try {
+          if (storage === sessionStorage) localStorage.setItem(baseKey + this.STORAGE_WHERE_SUFFIX, 'session');
+          else localStorage.setItem(baseKey + this.STORAGE_WHERE_SUFFIX, 'local');
+        } catch {}
+        return true;
+      } catch (e) {
+        // Cleanup partial writes
+        try {
+          const partsStr = storage.getItem(baseKey + this.CHUNKS_META_SUFFIX);
+          const t = partsStr ? parseInt(partsStr, 10) : total;
+          for (let i = 0; i < t; i++) storage.removeItem(baseKey + this.CHUNK_SUFFIX + i);
+          storage.removeItem(baseKey + this.CHUNKS_META_SUFFIX);
+        } catch {}
+        // Reduce chunk size and retry
+        size = Math.max(4_000, Math.floor(size / 2));
+      }
+    }
+    return false;
+  }
+
+  private static setLargeItem(baseKey: string, value: string) {
+    // Try simple set first
+    try {
+      localStorage.setItem(baseKey, value);
+      // Clean any previous chunked remnants
+      try { localStorage.removeItem(baseKey + this.CHUNKS_META_SUFFIX); } catch {}
+      let idx = 0;
+      while (localStorage.getItem(baseKey + this.CHUNK_SUFFIX + idx) !== null) {
+        try { localStorage.removeItem(baseKey + this.CHUNK_SUFFIX + idx); } catch {}
+        idx++;
+      }
+      try { localStorage.setItem(baseKey + this.STORAGE_WHERE_SUFFIX, 'local'); } catch {}
+      return;
+    } catch (e) {
+      // Fallback to chunked write
+    }
+    // Remove potential previous full value and chunks
+    this.removeLargeItem(baseKey);
+    // Try chunked into localStorage with dynamic chunk size
+    const okLocal = this.tryWriteChunked(localStorage, baseKey, value, this.CHUNK_SIZE);
+    if (okLocal) return;
+    // Try sessionStorage as a last resort (same keys)
+    const okSession = this.tryWriteChunked(sessionStorage, baseKey, value, this.CHUNK_SIZE / 2);
+    if (okSession) return;
+    // If all failed, cleanup and throw
+    this.removeLargeItem(baseKey);
+    throw new Error('Storage quota exceeded for key ' + baseKey);
+  }
+
+  private static getLargeItem(baseKey: string): string | null {
+    // Prefer where it's marked
+    const where = localStorage.getItem(baseKey + this.STORAGE_WHERE_SUFFIX);
+    const readFrom = (storage: Storage): string | null => {
+      const direct = storage.getItem(baseKey);
+      if (direct !== null) return direct;
+      const partsStr = storage.getItem(baseKey + this.CHUNKS_META_SUFFIX);
+      const total = partsStr ? parseInt(partsStr, 10) : 0;
+      if (!total || isNaN(total) || total <= 0) return null;
+      let out = '';
+      for (let i = 0; i < total; i++) {
+        const part = storage.getItem(baseKey + this.CHUNK_SUFFIX + i) || '';
+        out += part;
+      }
+      return out;
+    };
+    if (where === 'session') {
+      const v = readFrom(sessionStorage);
+      if (v !== null) return v;
+    }
+    const vLocal = readFrom(localStorage);
+    if (vLocal !== null) return vLocal;
+    // Fallback: try session if where not set but exists there
+    const vSession = readFrom(sessionStorage);
+    return vSession;
+  }
 
   // Year-key helpers
   private static yearToString(year?: number): string | null {
@@ -205,22 +336,67 @@ export class LocalStorageManager {
   }
 
   static getStudents() {
-    return JSON.parse(localStorage.getItem(this.KEYS.STUDENTS) || '[]');
+    const raw = this.getLargeItem(this.KEYS.STUDENTS);
+    return JSON.parse(raw || '[]');
   }
 
   static setStudents(students: any[]) {
-    localStorage.setItem(this.KEYS.STUDENTS, JSON.stringify(students));
+    const value = JSON.stringify(students);
+    this.setLargeItem(this.KEYS.STUDENTS, value);
   }
 
   static getStudentsForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.STUDENTS, year);
-    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.STUDENTS);
-    return JSON.parse(raw || '[]');
+    const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.STUDENTS);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && parsed.fmt === 'students-compact-v1' && Array.isArray(parsed.fields) && Array.isArray(parsed.rows)) {
+        const idx: Record<string, number> = {};
+        parsed.fields.forEach((f: string, i: number) => { idx[f] = i; });
+        return parsed.rows.map((r: any[]) => ({
+          id: r[idx.id],
+          username: r[idx.username],
+          rut: r[idx.rut],
+          name: r[idx.name],
+          displayName: r[idx.displayName],
+          email: r[idx.email],
+          courseId: r[idx.courseId],
+          sectionId: r[idx.sectionId],
+          role: r[idx.role] || 'student',
+        }));
+      }
+      return parsed || [];
+    } catch {
+      return [];
+    }
   }
 
   static setStudentsForYear(year: number, students: any[]) {
     const key = this.keyWithYear(this.KEYS.STUDENTS, year);
-    localStorage.setItem(key, JSON.stringify(students));
+    try {
+      const value = JSON.stringify(students);
+      this.setLargeItem(key, value);
+      return;
+    } catch (e) {
+      // Fallback compacto
+      const fields = ['id','username','rut','name','displayName','email','courseId','sectionId','role'];
+      const rows = (students || []).map(s => [
+        s.id ?? '',
+        s.username ?? '',
+        s.rut ?? '',
+        s.name ?? '',
+        s.displayName ?? '',
+        s.email ?? '',
+        s.courseId ?? '',
+        s.sectionId ?? '',
+        s.role ?? 'student',
+      ]);
+      const compact = { fmt: 'students-compact-v1', fields, rows };
+      const value2 = JSON.stringify(compact);
+      this.setLargeItem(key, value2);
+    }
   }
 
   static getTeachers() {
@@ -233,13 +409,43 @@ export class LocalStorageManager {
 
   static getTeachersForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.TEACHERS, year);
-    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.TEACHERS);
-    return JSON.parse(raw || '[]');
+    const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.TEACHERS) ?? localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.TEACHERS);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && parsed.fmt === 'teachers-compact-v1' && Array.isArray(parsed.fields) && Array.isArray(parsed.rows)) {
+        const idx: Record<string, number> = {};
+        parsed.fields.forEach((f: string, i: number) => { idx[f] = i; });
+        return parsed.rows.map((r: any[]) => ({
+          id: r[idx.id],
+          username: r[idx.username],
+          name: r[idx.name],
+          displayName: r[idx.displayName],
+          email: r[idx.email],
+          role: r[idx.role] || 'teacher',
+          assignedSections: r[idx.assignedSections] || [],
+        }));
+      }
+      return parsed || [];
+    } catch { return []; }
   }
 
   static setTeachersForYear(year: number, teachers: any[]) {
     const key = this.keyWithYear(this.KEYS.TEACHERS, year);
-    localStorage.setItem(key, JSON.stringify(teachers));
+    try {
+      const value = JSON.stringify(teachers);
+      this.setLargeItem(key, value);
+      return;
+    } catch (e) {
+      const fields = ['id','username','name','displayName','email','role','assignedSections'];
+      const rows = (teachers || []).map(t => [
+        t.id ?? '', t.username ?? '', t.name ?? '', t.displayName ?? '', t.email ?? '', t.role ?? 'teacher', t.assignedSections ?? []
+      ]);
+      const compact = { fmt: 'teachers-compact-v1', fields, rows };
+      const value2 = JSON.stringify(compact);
+      this.setLargeItem(key, value2);
+    }
   }
 
   static getAssignments() {
@@ -252,24 +458,397 @@ export class LocalStorageManager {
 
   static getTeacherAssignmentsForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.TEACHER_ASSIGNMENTS, year);
-    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.TEACHER_ASSIGNMENTS);
-    return JSON.parse(raw || '[]');
+    const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.TEACHER_ASSIGNMENTS);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      // Formato clásico (array de objetos)
+      if (Array.isArray(parsed)) return parsed;
+      // Formato compacto v2 con diccionarios
+      if (
+        parsed && parsed.fmt === 'teacher-assignments-compact-v2' &&
+        Array.isArray(parsed.teachers) &&
+        Array.isArray(parsed.sections) &&
+        Array.isArray(parsed.subjects) &&
+        Array.isArray(parsed.items)
+      ) {
+        const teachers: string[] = parsed.teachers;
+        const sections: string[] = parsed.sections;
+        const subjects: string[] = parsed.subjects;
+        const out: any[] = [];
+        for (const it of parsed.items as Array<[number, number, number, number?]>) {
+          const [ti, si, subi, activeFlag] = it;
+          const teacherId = teachers[ti];
+          const sectionId = sections[si];
+          const subjectName = subjects[subi];
+          out.push({
+            id: `ta-${teacherId}-${sectionId}-${subjectName}`,
+            teacherId,
+            sectionId,
+            subjectName,
+            isActive: activeFlag ? Boolean(activeFlag) : true,
+            source: 'compact-v2'
+          });
+        }
+        return out;
+      }
+      // Formato compacto v1 (fields/rows)
+      if (parsed && parsed.fmt === 'teacher-assignments-compact-v1' && Array.isArray(parsed.fields) && Array.isArray(parsed.rows)) {
+        const idx: Record<string, number> = {};
+        (parsed.fields as string[]).forEach((f: string, i: number) => { idx[f] = i; });
+        return (parsed.rows as any[]).map((r: any[]) => ({
+          id: r[idx.id] ?? `ta-${r[idx.teacherId]}-${r[idx.sectionId]}-${r[idx.subjectName]}`,
+          teacherId: r[idx.teacherId],
+          teacherUsername: r[idx.teacherUsername],
+          sectionId: r[idx.sectionId],
+          subjectName: r[idx.subjectName],
+          createdAt: r[idx.createdAt],
+          isActive: typeof r[idx.isActive] === 'boolean' ? r[idx.isActive] : true,
+          source: r[idx.source] ?? 'compact-v1'
+        }));
+      }
+      return parsed || [];
+    } catch {
+      return [];
+    }
   }
 
   static setTeacherAssignmentsForYear(year: number, assignments: any[]) {
     const key = this.keyWithYear(this.KEYS.TEACHER_ASSIGNMENTS, year);
-    localStorage.setItem(key, JSON.stringify(assignments));
+    try {
+      const value = JSON.stringify(assignments);
+      this.setLargeItem(key, value);
+      return;
+    } catch (e) {
+      // Fallback 1: Formato súper compacto con diccionarios
+      const teachers: string[] = [];
+      const sections: string[] = [];
+      const subjects: string[] = [];
+      const tIndex = (id: string) => {
+        let i = teachers.indexOf(id);
+        if (i === -1) { teachers.push(id); i = teachers.length - 1; }
+        return i;
+      };
+      const sIndex = (id: string) => {
+        let i = sections.indexOf(id);
+        if (i === -1) { sections.push(id); i = sections.length - 1; }
+        return i;
+      };
+      const subIndex = (name: string) => {
+        let i = subjects.indexOf(name);
+        if (i === -1) { subjects.push(name); i = subjects.length - 1; }
+        return i;
+      };
+      const items: Array<[number, number, number, number?]> = [];
+      for (const a of assignments || []) {
+        const ti = tIndex(String(a.teacherId ?? ''));
+        const si = sIndex(String(a.sectionId ?? ''));
+        const subi = subIndex(String(a.subjectName ?? 'General'));
+        const active = a.isActive === false ? 0 : 1;
+        items.push([ti, si, subi, active]);
+      }
+      const compactV2 = { fmt: 'teacher-assignments-compact-v2', teachers, sections, subjects, items };
+      const value2 = JSON.stringify(compactV2);
+      try {
+        this.setLargeItem(key, value2);
+        return;
+      } catch (e2) {
+        // Fallback 2: Formato compacto v1 (fields/rows)
+        const fields = ['id','teacherId','teacherUsername','sectionId','subjectName','createdAt','isActive','source'];
+        const rows = (assignments || []).map(a => [
+          a.id ?? `ta-${a.teacherId}-${a.sectionId}-${a.subjectName}`,
+          a.teacherId ?? '',
+          a.teacherUsername ?? '',
+          a.sectionId ?? '',
+          a.subjectName ?? 'General',
+          a.createdAt ?? '',
+          typeof a.isActive === 'boolean' ? a.isActive : true,
+          a.source ?? 'import'
+        ]);
+        const compactV1 = { fmt: 'teacher-assignments-compact-v1', fields, rows };
+        const value3 = JSON.stringify(compactV1);
+        this.setLargeItem(key, value3);
+      }
+    }
   }
 
   static getStudentAssignmentsForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.STUDENT_ASSIGNMENTS, year);
-    const raw = localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.STUDENT_ASSIGNMENTS);
-    return JSON.parse(raw || '[]');
+  const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.STUDENT_ASSIGNMENTS);
+  return JSON.parse(raw || '[]');
   }
 
   static setStudentAssignmentsForYear(year: number, assignments: any[]) {
     const key = this.keyWithYear(this.KEYS.STUDENT_ASSIGNMENTS, year);
-    localStorage.setItem(key, JSON.stringify(assignments));
+  const value = JSON.stringify(assignments);
+  this.setLargeItem(key, value);
+  }
+
+  // Attendance helpers with chunked storage (global, no por año)
+  static getAttendance() {
+    const raw = this.getLargeItem(this.KEYS.ATTENDANCE);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+      // Formato compacto por excepciones
+      if (parsed && parsed.fmt === 'exceptions-v1' && Array.isArray(parsed.days) && Array.isArray(parsed.students) && Array.isArray(parsed.items)) {
+        const days: string[] = parsed.days; // 'YYYY-MM-DD'
+        const studentsArr: Array<[string, string, string]> = parsed.students; // [studentId, courseId, sectionId]
+        const items: Array<[string, string, string, string?]> = parsed.items; // [day, studentId, statusChar, comment?]
+
+        // Map rápido de excepciones por clave day:studentId
+        const exc = new Map<string, { status: 'absent'|'late'|'present'; comment?: string }>();
+        for (const it of items) {
+          const d = String(it[0]);
+          const s = String(it[1]);
+          const st = it[2] === 'a' ? 'absent' : it[2] === 'l' ? 'late' : 'present';
+          const c = it.length > 3 ? String(it[3]) : undefined;
+          exc.set(`${d}:${s}`, { status: st as any, comment: c });
+        }
+        const out: any[] = [];
+        const nowIso = new Date().toISOString();
+        for (const d of days) {
+          for (const s of studentsArr) {
+            const [studentId, courseId, sectionId] = s;
+            const key = `${d}:${studentId}`;
+            const ex = exc.get(key);
+            const status = ex?.status || 'present';
+            const comment = ex?.comment;
+            out.push({
+              id: `att-${studentId}-${sectionId}-${d}`,
+              date: `${d}T00:00:00.000Z`,
+              courseId,
+              sectionId,
+              studentId,
+              status,
+              comment,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+        }
+        return out;
+      }
+      return parsed || [];
+    } catch {
+      return [];
+    }
+  }
+
+  static setAttendance(records: any[]) {
+    try {
+      const value = JSON.stringify(records);
+      this.setLargeItem(this.KEYS.ATTENDANCE, value);
+      return;
+    } catch (e) {
+      // Fallback: almacenar como "excepciones" (solo absent/late) con metadatos mínimos
+      try {
+        const daysSet = new Set<string>();
+        const studentsMap = new Map<string, { courseId: string; sectionId: string }>();
+        const items: Array<[string, string, string, string?]> = [];
+        for (const r of records) {
+          const day = String(r.date).slice(0,10);
+          daysSet.add(day);
+          const sid = String(r.studentId);
+          if (!studentsMap.has(sid)) studentsMap.set(sid, { courseId: String(r.courseId), sectionId: String(r.sectionId) });
+          if (r.status !== 'present') {
+            const st = r.status === 'absent' ? 'a' : r.status === 'late' ? 'l' : 'p';
+            if (r.comment) items.push([day, sid, st, String(r.comment)]); else items.push([day, sid, st]);
+          }
+        }
+        const days = Array.from(daysSet).sort();
+        const students = Array.from(studentsMap.entries()).map(([id, v]) => [id, v.courseId, v.sectionId]);
+        const compact = { fmt: 'exceptions-v1', days, students, items };
+        const value = JSON.stringify(compact);
+        this.setLargeItem(this.KEYS.ATTENDANCE, value);
+        return;
+      } catch (e2) {
+        this.removeLargeItem(this.KEYS.ATTENDANCE);
+        throw e2;
+      }
+    }
+  }
+
+  // Attendance por año (almacenamiento segmentado por año para evitar límite y cruces)
+  static getAttendanceForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.ATTENDANCE, year);
+    // 1) Intentar per-year
+    let raw = this.getLargeItem(key);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+        if (parsed && parsed.fmt === 'exceptions-v1' && Array.isArray(parsed.days) && Array.isArray(parsed.students) && Array.isArray(parsed.items)) {
+          const yearStr = String(year);
+          const daysAll: string[] = parsed.days;
+          const days = daysAll.filter(d => String(d).startsWith(yearStr + '-'));
+          const studentsArr: Array<[string, string, string]> = parsed.students; // [studentId, courseId, sectionId]
+          const items: Array<[string, string, string, string?]> = parsed.items; // [day, studentId, statusChar, comment?]
+          const exc = new Map<string, { status: 'absent'|'late'|'present'; comment?: string }>();
+          for (const it of items) {
+            const d = String(it[0]);
+            if (!d.startsWith(yearStr + '-')) continue;
+            const s = String(it[1]);
+            const st = it[2] === 'a' ? 'absent' : it[2] === 'l' ? 'late' : 'present';
+            const c = it.length > 3 ? String(it[3]) : undefined;
+            exc.set(`${d}:${s}`, { status: st as any, comment: c });
+          }
+          const out: any[] = [];
+          const nowIso = new Date().toISOString();
+          for (const d of days) {
+            for (const s of studentsArr) {
+              const [studentId, courseId, sectionId] = s;
+              const key = `${d}:${studentId}`;
+              const ex = exc.get(key);
+              const status = ex?.status || 'present';
+              const comment = ex?.comment;
+              out.push({
+                id: `att-${studentId}-${sectionId}-${d}`,
+                date: `${d}T00:00:00.000Z`,
+                courseId,
+                sectionId,
+                studentId,
+                status,
+                comment,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+          }
+          return out;
+        }
+        return parsed || [];
+      } catch {
+        // fall-through
+      }
+    }
+    // 2) Fallback: filtrar desde global (para compatibilidad)
+    raw = this.getLargeItem(this.KEYS.ATTENDANCE);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const yearStr = String(year);
+        return parsed.filter((a: any) => String(a?.date || '').startsWith(yearStr + '-'));
+      }
+      if (parsed && parsed.fmt === 'exceptions-v1' && Array.isArray(parsed.days) && Array.isArray(parsed.students) && Array.isArray(parsed.items)) {
+        const yearStr = String(year);
+        const daysAll: string[] = parsed.days;
+        const days = daysAll.filter(d => String(d).startsWith(yearStr + '-'));
+        const studentsArr: Array<[string, string, string]> = parsed.students;
+        const items: Array<[string, string, string, string?]> = parsed.items;
+        const exc = new Map<string, { status: 'absent'|'late'|'present'; comment?: string }>();
+        for (const it of items) {
+          const d = String(it[0]);
+          if (!d.startsWith(yearStr + '-')) continue;
+          const s = String(it[1]);
+          const st = it[2] === 'a' ? 'absent' : it[2] === 'l' ? 'late' : 'present';
+          const c = it.length > 3 ? String(it[3]) : undefined;
+          exc.set(`${d}:${s}`, { status: st as any, comment: c });
+        }
+        const out: any[] = [];
+        const nowIso = new Date().toISOString();
+        for (const d of days) {
+          for (const s of studentsArr) {
+            const [studentId, courseId, sectionId] = s;
+            const key = `${d}:${studentId}`;
+            const ex = exc.get(key);
+            const status = ex?.status || 'present';
+            const comment = ex?.comment;
+            out.push({
+              id: `att-${studentId}-${sectionId}-${d}`,
+              date: `${d}T00:00:00.000Z`,
+              courseId,
+              sectionId,
+              studentId,
+              status,
+              comment,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+        }
+        return out;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }
+
+  static setAttendanceForYear(year: number, records: any[]) {
+    const key = this.keyWithYear(this.KEYS.ATTENDANCE, year);
+    // Siempre almacenar en formato compacto por año para minimizar uso de cuota
+    try {
+      const yearStr = String(year);
+      const daysSet = new Set<string>();
+      const studentsMap = new Map<string, { courseId: string; sectionId: string }>();
+      const items: Array<[string, string, string, string?]> = [];
+      for (const r of records) {
+        const day = String(r.date).slice(0,10);
+        if (!day.startsWith(yearStr + '-')) continue;
+        daysSet.add(day);
+        const sid = String(r.studentId);
+        if (!studentsMap.has(sid)) studentsMap.set(sid, { courseId: String(r.courseId), sectionId: String(r.sectionId) });
+        if (r.status !== 'present') {
+          const st = r.status === 'absent' ? 'a' : r.status === 'late' ? 'l' : 'p';
+          if (r.comment) items.push([day, sid, st, String(r.comment)]); else items.push([day, sid, st]);
+        }
+      }
+      const days = Array.from(daysSet).sort();
+      const students = Array.from(studentsMap.entries()).map(([id, v]) => [id, v.courseId, v.sectionId]);
+      const compact = { fmt: 'exceptions-v1', days, students, items };
+      const value = JSON.stringify(compact);
+      this.setLargeItem(key, value);
+    } catch (e) {
+      this.removeLargeItem(key);
+      throw e;
+    }
+  }
+
+  static clearAttendanceForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.ATTENDANCE, year);
+    this.removeLargeItem(key);
+  }
+
+  static clearAttendance() {
+    // Limpiar global
+    this.removeLargeItem(this.KEYS.ATTENDANCE);
+    // Limpiar por año (si existieran claves segmentadas)
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || '';
+        if (/^smart-student-attendance-\d{4}$/.test(k)) toRemove.push(k);
+      }
+      toRemove.forEach(k => this.removeLargeItem(k));
+    } catch {}
+  }
+
+  // Resumen anual de asistencia (fallback pequeño)
+  private static attendanceSummaryKey(year: number) {
+    return `smart-student-attendance-summary-${year}`;
+  }
+
+  static setAttendanceSummary(year: number, summary: { days: number; students: number; total: number; present: number }) {
+    try {
+      localStorage.setItem(this.attendanceSummaryKey(year), JSON.stringify(summary));
+    } catch (e) {
+      try { sessionStorage.setItem(this.attendanceSummaryKey(year), JSON.stringify(summary)); } catch {}
+    }
+  }
+
+  static getAttendanceSummary(year: number): { days: number; students: number; total: number; present: number } | null {
+    const key = this.attendanceSummaryKey(year);
+    const raw = localStorage.getItem(key) ?? sessionStorage.getItem(key);
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+
+  // Purgar solo la clave legacy global de asistencia (no toca las segmentadas)
+  static purgeLegacyGlobalAttendance() {
+    this.removeLargeItem(this.KEYS.ATTENDANCE);
   }
 
   static getConfig() {
