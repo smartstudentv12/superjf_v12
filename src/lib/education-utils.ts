@@ -241,7 +241,7 @@ export class LocalStorageManager {
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i) || '';
-        const m = key.match(/smart-student-(?:courses|sections|subjects|students|teachers|teacher-assignments|student-assignments)-(\d{4})$/);
+  const m = key.match(/smart-student-(?:courses|sections|subjects|students|teachers|teacher-assignments|student-assignments|attendance|attendance-summary)-(\d{4})$/);
         if (m) {
           const y = parseInt(m[1], 10);
           if (y >= 2000 && y <= 2100) years.add(y);
@@ -347,7 +347,7 @@ export class LocalStorageManager {
 
   static getStudentsForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.STUDENTS, year);
-    const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.STUDENTS);
+  const raw = this.getLargeItem(key);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -409,7 +409,7 @@ export class LocalStorageManager {
 
   static getTeachersForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.TEACHERS, year);
-    const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.TEACHERS) ?? localStorage.getItem(key) ?? localStorage.getItem(this.KEYS.TEACHERS);
+  const raw = this.getLargeItem(key) ?? localStorage.getItem(key);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -458,7 +458,7 @@ export class LocalStorageManager {
 
   static getTeacherAssignmentsForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.TEACHER_ASSIGNMENTS, year);
-    const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.TEACHER_ASSIGNMENTS);
+  const raw = this.getLargeItem(key);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw);
@@ -574,7 +574,7 @@ export class LocalStorageManager {
 
   static getStudentAssignmentsForYear(year: number) {
     const key = this.keyWithYear(this.KEYS.STUDENT_ASSIGNMENTS, year);
-  const raw = this.getLargeItem(key) ?? this.getLargeItem(this.KEYS.STUDENT_ASSIGNMENTS);
+  const raw = this.getLargeItem(key);
   return JSON.parse(raw || '[]');
   }
 
@@ -679,6 +679,64 @@ export class LocalStorageManager {
       try {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed;
+        // Nuevo formato súper compacto v2
+        if (
+          parsed && parsed.fmt === 'exceptions-v2' &&
+          typeof parsed.d === 'string' && typeof parsed.s === 'string' && typeof parsed.i === 'string'
+        ) {
+          const yearStr = String(year);
+          const days: string[] = String(parsed.d).split('|').filter(Boolean).filter((d: string) => d.startsWith(yearStr + '-'));
+          const studentsArr: Array<[string, string, string]> = String(parsed.s)
+            .split('|')
+            .filter(Boolean)
+            .map((row: string) => {
+              const [sid, cid, secid] = row.split(',');
+              return [sid || '', cid || '', secid || ''];
+            });
+          // Excepciones indexadas por clave day:studentId
+          const exc = new Map<string, { status: 'absent'|'late'|'present'; comment?: string }>();
+          if (parsed.i && typeof parsed.i === 'string' && parsed.i.length) {
+            const items = String(parsed.i).split(';');
+            for (const it of items) {
+              if (!it) continue;
+              // dIdx:sIdx:st(:commentEnc)? — índices en base36
+              const parts = it.split(':');
+              const dIdx = parseInt(parts[0], 36);
+              const sIdx = parseInt(parts[1], 36);
+              const stChar = parts[2] || 'p';
+              const comment = parts.length > 3 ? decodeURIComponent(parts.slice(3).join(':')) : undefined;
+              const d = days[dIdx];
+              const s = studentsArr[sIdx]?.[0] || '';
+              if (!d || !s) continue;
+              const st = stChar === 'a' ? 'absent' : stChar === 'l' ? 'late' : 'present';
+              exc.set(`${d}:${s}`, { status: st as any, comment });
+            }
+          }
+          const out: any[] = [];
+          const nowIso = new Date().toISOString();
+          for (let di = 0; di < days.length; di++) {
+            const d = days[di];
+            for (let si = 0; si < studentsArr.length; si++) {
+              const [studentId, courseId, sectionId] = studentsArr[si];
+              const key2 = `${d}:${studentId}`;
+              const ex = exc.get(key2);
+              const status = ex?.status || 'present';
+              const comment = ex?.comment;
+              out.push({
+                id: `att-${studentId}-${sectionId}-${d}`,
+                date: `${d}T00:00:00.000Z`,
+                courseId,
+                sectionId,
+                studentId,
+                status,
+                comment,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+          }
+          return out;
+        }
         if (parsed && parsed.fmt === 'exceptions-v1' && Array.isArray(parsed.days) && Array.isArray(parsed.students) && Array.isArray(parsed.items)) {
           const yearStr = String(year);
           const daysAll: string[] = parsed.days;
@@ -784,7 +842,8 @@ export class LocalStorageManager {
       const yearStr = String(year);
       const daysSet = new Set<string>();
       const studentsMap = new Map<string, { courseId: string; sectionId: string }>();
-      const items: Array<[string, string, string, string?]> = [];
+      type PendingItem = { d: string; s: string; st: 'a'|'l'|'p'; c?: string };
+      const pend: PendingItem[] = [];
       for (const r of records) {
         const day = String(r.date).slice(0,10);
         if (!day.startsWith(yearStr + '-')) continue;
@@ -793,13 +852,26 @@ export class LocalStorageManager {
         if (!studentsMap.has(sid)) studentsMap.set(sid, { courseId: String(r.courseId), sectionId: String(r.sectionId) });
         if (r.status !== 'present') {
           const st = r.status === 'absent' ? 'a' : r.status === 'late' ? 'l' : 'p';
-          if (r.comment) items.push([day, sid, st, String(r.comment)]); else items.push([day, sid, st]);
+          const it: PendingItem = { d: day, s: sid, st };
+          if (r.comment) it.c = String(r.comment);
+          pend.push(it);
         }
       }
       const days = Array.from(daysSet).sort();
-      const students = Array.from(studentsMap.entries()).map(([id, v]) => [id, v.courseId, v.sectionId]);
-      const compact = { fmt: 'exceptions-v1', days, students, items };
-      const value = JSON.stringify(compact);
+      const dayIndex = new Map(days.map((d, i) => [d, i] as [string, number]));
+      const studentsArr = Array.from(studentsMap.entries()).map(([id, v]) => [id, v.courseId, v.sectionId] as [string,string,string]);
+      const studentIndex = new Map(studentsArr.map((row, i) => [row[0], i] as [string, number]));
+      // Serializar ultra-compacto
+      const dStr = days.join('|');
+      const sStr = studentsArr.map(([sid, cid, secid]) => `${sid},${cid},${secid}`).join('|');
+      const iStr = pend.map(it => {
+        const di = dayIndex.get(it.d) ?? 0;
+        const si = studentIndex.get(it.s) ?? 0;
+        const base = `${di.toString(36)}:${si.toString(36)}:${it.st}`;
+        return it.c ? `${base}:${encodeURIComponent(it.c)}` : base;
+      }).join(';');
+      const compactV2 = { fmt: 'exceptions-v2', d: dStr, s: sStr, i: iStr } as any;
+      const value = JSON.stringify(compactV2);
       this.setLargeItem(key, value);
     } catch (e) {
       this.removeLargeItem(key);

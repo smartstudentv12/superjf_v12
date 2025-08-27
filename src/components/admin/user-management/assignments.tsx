@@ -56,6 +56,25 @@ export default function Assignments() {
   const [selectedSubjectName, setSelectedSubjectName] = useState('');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
 
+  // Inicializar años y año seleccionado (preferir admin-selected-year; fallback 2025)
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem('admin-selected-year') || '');
+      let years = LocalStorageManager.listYears();
+      if (!years.includes(2025)) years = [2025, ...years].sort((a,b)=>b-a);
+      setAvailableYears(years);
+      const initial = (Number.isFinite(saved) && saved > 0) ? saved : (years[0] || 2025);
+      if (initial !== selectedYear) setSelectedYear(initial);
+      // Cargar de inmediato con el año inicial
+      loadData();
+    } catch {
+      setAvailableYears([2025]);
+      if (selectedYear !== 2025) setSelectedYear(2025);
+      loadData();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Load data on component mount and when year changes
   useEffect(() => {
     loadData();

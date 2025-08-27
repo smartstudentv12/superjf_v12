@@ -738,26 +738,52 @@ export default function CoursesAndSections() {
               </DialogHeader>
               <div className="space-y-4">
                 <p className="text-sm text-muted-foreground">
-                  {((translate('deleteCoursesAndSectionsConfirm') && translate('deleteCoursesAndSectionsConfirm') !== 'deleteCoursesAndSectionsConfirm') ? translate('deleteCoursesAndSectionsConfirm') : 'Esto eliminará todos los cursos, secciones y asignaturas del año seleccionado.')} {selectedYear}
+                  {((translate('deleteCoursesAndSectionsConfirm') && translate('deleteCoursesAndSectionsConfirm') !== 'deleteCoursesAndSectionsConfirm')
+                    ? translate('deleteCoursesAndSectionsConfirm')
+                    : 'Esto eliminará todos los cursos, secciones, asignaturas, profesores, estudiantes, asignaciones y asistencia del año seleccionado.')} {selectedYear}
                 </p>
                 <div className="flex gap-2 pt-2">
                   <Button
                     variant="destructive"
                     onClick={() => {
                       try {
+                        // Estructura académica
                         LocalStorageManager.setCoursesForYear(selectedYear, []);
                         LocalStorageManager.setSectionsForYear(selectedYear, []);
                         LocalStorageManager.setSubjectsForYear(selectedYear, []);
-                        // Limpiar asignaciones de estudiantes y docentes del año para evitar referencias colgantes
-                        try { LocalStorageManager.setStudentAssignmentsForYear(selectedYear, []); } catch {}
+
+                        // Usuarios y sus colecciones anuales
+                        try { LocalStorageManager.setTeachersForYear(selectedYear, []); } catch {}
+                        try { LocalStorageManager.setStudentsForYear(selectedYear, []); } catch {}
+
+                        // Asignaciones (docentes y estudiantes)
                         try { LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, []); } catch {}
+                        try { LocalStorageManager.setStudentAssignmentsForYear(selectedYear, []); } catch {}
+
+                        // Asistencia por año (y resumen)
+                        try { LocalStorageManager.clearAttendanceForYear(selectedYear); } catch {}
+                        try { localStorage.removeItem(`smart-student-attendance-summary-${selectedYear}`); } catch {}
+
+                        // Actualizar estado local de UI
                         setCourses([]);
                         setSections([]);
                         setSubjects([]);
-                        // Desasignar estudiantes con referencias rotas en este año (si quedaron)
+
+                        // Limpieza de vínculos huérfanos (no tendrá efecto si todo quedó vacío, pero es seguro)
                         try { EducationAutomation.sanitizeStudentLinks(selectedYear); } catch {}
+
+                        // Notificar a otras vistas (Asistencia, Dashboard) para refrescar
+                        try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { action: 'clear', year: selectedYear } })); } catch {}
+                        try { window.dispatchEvent(new CustomEvent('updateDashboardCounts', { detail: { source: 'courses-and-sections', action: 'clear', year: selectedYear } })); } catch {}
+
                         setShowDeleteDialog(false);
-                        toast({ title: (translate('deleted') && translate('deleted') !== 'deleted') ? translate('deleted') : 'Eliminado', description: ((translate('coursesAndSectionsDeleted') && translate('coursesAndSectionsDeleted') !== 'coursesAndSectionsDeleted') ? translate('coursesAndSectionsDeleted') : 'Cursos, secciones y asignaturas eliminados') });
+                        toast({
+                          title: (translate('deleted') && translate('deleted') !== 'deleted') ? translate('deleted') : 'Eliminado',
+                          description:
+                            ((translate('coursesAndSectionsDeleted') && translate('coursesAndSectionsDeleted') !== 'coursesAndSectionsDeleted')
+                              ? translate('coursesAndSectionsDeleted')
+                              : 'Cursos, secciones, asignaturas, profesores, estudiantes, asignaciones y asistencia eliminados')
+                        });
                       } catch (e) {
                         toast({ title: (translate('error') && translate('error') !== 'error') ? translate('error') : 'Error', description: ((translate('couldNotDelete') && translate('couldNotDelete') !== 'couldNotDelete') ? translate('couldNotDelete') : 'No se pudo eliminar'), variant: 'destructive' });
                       }

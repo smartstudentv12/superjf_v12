@@ -112,17 +112,22 @@ export default function UserManagement() {
   // Form validation errors
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
-  // Load data on component mount: inicializa años y datos
+  // Load data on component mount: inicializa años y datos (preferir admin-selected-year; fallback 2025)
   useEffect(() => {
     try {
-      const years = LocalStorageManager.listYears();
+      const saved = Number(localStorage.getItem('admin-selected-year') || '');
+      let years = LocalStorageManager.listYears();
+      // Asegurar que 2025 esté disponible tras un reinicio aunque aún no existan catálogos
+      if (!years.includes(2025)) years = [2025, ...years].sort((a,b)=>b-a);
       setAvailableYears(years);
-      const initialYear = years[0] || new Date().getFullYear();
+      const initialYear = (Number.isFinite(saved) && saved > 0) ? saved : (years[0] || 2025);
       setSelectedYear(initialYear);
       loadData(initialYear);
     } catch (e) {
-      // fallback
-      loadData(new Date().getFullYear());
+      // fallback fuerte
+      setAvailableYears([2025]);
+      setSelectedYear(2025);
+      loadData(2025);
     }
   }, []);
 

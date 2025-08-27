@@ -367,15 +367,34 @@ export default function Configuration() {
       })();
 
       // Asistencia (global, filtrada por año)
-  let attendanceAll = LocalStorageManager.getAttendanceForYear(selectedYear);
-  let attSummary = computeAttendanceSummary(attendanceAll, selectedYear);
-  if (!attSummary.total) {
-    const sum = LocalStorageManager.getAttendanceSummary(selectedYear);
-    if (sum) {
-      const percent = sum.total ? Math.round((sum.present / sum.total) * 100) : 0;
-      attSummary = { days: sum.days, studentsCount: sum.students, total: sum.total, present: sum.present, percent } as any;
-    }
-  }
+      let attendanceAll = LocalStorageManager.getAttendanceForYear(selectedYear);
+      let attSummary = computeAttendanceSummary(attendanceAll, selectedYear);
+      if (!attSummary.total) {
+        const sum = LocalStorageManager.getAttendanceSummary(selectedYear);
+        if (sum) {
+          const percent = sum.total ? Math.round((sum.present / sum.total) * 100) : 0;
+          attSummary = { days: sum.days, studentsCount: sum.students, total: sum.total, present: sum.present, percent } as any;
+        }
+      }
+
+      // Protección post-reinicio: si no hay usuarios ni asignaciones del año, la asistencia debe ser 0%
+      try {
+        const noUsers = (students?.length || 0) + (teachers?.length || 0) === 0;
+        const noStudentAssignments = (studentAssignments?.length || 0) === 0;
+        if (noUsers && noStudentAssignments) {
+          // Mostrar 0% y limpiar posibles artefactos huérfanos de asistencia de ese año
+          attSummary = { days: 0, studentsCount: 0, total: 0, present: 0, percent: 0 } as any;
+          try {
+            LocalStorageManager.clearAttendanceForYear(selectedYear);
+          } catch {}
+          try {
+            localStorage.removeItem(`smart-student-attendance-summary-${selectedYear}`);
+          } catch {}
+          try {
+            sessionStorage.removeItem(`smart-student-attendance-summary-${selectedYear}`);
+          } catch {}
+        }
+      } catch {}
 
       return {
         totalUsers: students.length + teachers.length + administrators.length,
@@ -1348,19 +1367,28 @@ export default function Configuration() {
   // ==========================
   const downloadAttendanceTemplate = async () => {
     try {
-      const XLSX = await import('xlsx');
-      const headers = ['date','course','section','studentUsername','status','comment'];
-      const example = [
-        ['2025-09-01','4to Básico','A','felipe','present',''],
-        ['2025-09-01','4to Básico','A','maria','absent','Licencia']
+      // Plantilla CSV amigable con Excel (ES): separador ';' y BOM UTF-8 para tildes
+      const headers = ['Fecha','Nombre','RUT','Curso','Sección','Estado'];
+      const sample = [
+        ['2025-01-01','Ana López','10000000-8','1ro Básico','A','Presente'],
+        ['2025-01-01','Ana Silva','10000015-6','1ro Básico','A','Ausente']
       ];
-      const aoa = [headers, ...example];
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Attendance');
-      XLSX.writeFile(wb, 'attendance-template.xlsx');
+      const escapeCSV = (v: any) => {
+        const s = String(v ?? '');
+        return /[";\n\r]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
+      };
+      const lines = [headers, ...sample].map(row => row.map(escapeCSV).join(';')).join('\r\n');
+      const csv = '\uFEFF' + lines; // BOM UTF-8
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'attendance-template.csv';
+      document.body.appendChild(a);
+      a.click();
+      URL.revokeObjectURL(a.href);
+      a.remove();
     } catch (e) {
-      toast({ title: 'Error', description: 'No se pudo generar la plantilla de asistencia', variant: 'destructive' });
+      toast({ title: 'Error', description: 'No se pudo generar la plantilla CSV de asistencia', variant: 'destructive' });
     }
   };
 
@@ -1457,13 +1485,66 @@ export default function Configuration() {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const XLSX = await import('xlsx');
-      const data = await file.arrayBuffer();
-      const workbook = XLSX.read(data, { type: 'array' });
-      const sheetName = workbook.SheetNames[0];
-      const sheet = workbook.Sheets[sheetName];
-      // raw:true para conservar seriales de Excel en fechas
-      const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: true });
+      // Detectar CSV vs Excel y parsear filas
+      const isCSV = /\.csv$/i.test(file.name) || (file.type && file.type.toLowerCase().includes('csv'));
+      let rows: any[] = [];
+      if (isCSV) {
+        const buf = await file.arrayBuffer();
+        let text = '';
+        try {
+          text = new TextDecoder('utf-8').decode(new Uint8Array(buf));
+        } catch {
+          // Fallback para CSV guardados en ISO-8859-1
+          text = new TextDecoder('iso-8859-1').decode(new Uint8Array(buf));
+        }
+        // Remover BOM si existe
+        if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+        // Normalizar saltos de línea
+        const norm = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        const lines = norm.split('\n').filter(l => l.trim().length > 0);
+        if (lines.length === 0) throw new Error('CSV vacío');
+        // Detectar delimitador
+        const first = lines[0];
+        const semi = (first.match(/;/g) || []).length;
+        const comma = (first.match(/,/g) || []).length;
+        const delim = semi > comma ? ';' : (comma > 0 ? ',' : ';');
+        // Parser simple con comillas dobles
+        const parseLine = (line: string): string[] => {
+          const out: string[] = [];
+          let cur = '';
+          let inQ = false;
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            if (inQ) {
+              if (ch === '"') {
+                if (line[i+1] === '"') { cur += '"'; i++; }
+                else { inQ = false; }
+              } else { cur += ch; }
+            } else {
+              if (ch === '"') { inQ = true; }
+              else if (ch === delim) { out.push(cur); cur = ''; }
+              else { cur += ch; }
+            }
+          }
+        out.push(cur);
+          return out;
+        };
+        const headerCells = parseLine(first).map(h => h.trim());
+        rows = lines.slice(1).map(line => {
+          const cells = parseLine(line);
+          const obj: any = {};
+          for (let i = 0; i < headerCells.length; i++) obj[headerCells[i]] = cells[i] ?? '';
+          return obj;
+        }).filter(obj => Object.values(obj).some(v => String(v||'').trim() !== ''));
+      } else {
+        const XLSX = await import('xlsx');
+        const data = await file.arrayBuffer();
+        const workbook = XLSX.read(data, { type: 'array' });
+        const sheetName = workbook.SheetNames[0];
+        const sheet = workbook.Sheets[sheetName];
+        // raw:true para conservar seriales de Excel en fechas
+        rows = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: true });
+      }
 
       const normalize = (s: string) => String(s || '')
         .toLowerCase()
@@ -2545,6 +2626,20 @@ export default function Configuration() {
 
   const resetAllData = () => {
     try {
+      // Helper: remove base key and any chunked artifacts (__parts, __where, __part_N)
+      const removeLargeArtifacts = (baseKey: string) => {
+        try { localStorage.removeItem(baseKey); } catch {}
+        try { localStorage.removeItem(baseKey + '__parts'); } catch {}
+        try { localStorage.removeItem(baseKey + '__where'); } catch {}
+        try {
+          let i = 0;
+          while (localStorage.getItem(baseKey + '__part_' + i) !== null) {
+            try { localStorage.removeItem(baseKey + '__part_' + i); } catch {}
+            i++;
+          }
+        } catch {}
+      };
+
       // Clear all main data
       localStorage.removeItem('smart-student-courses');
       localStorage.removeItem('smart-student-sections');
@@ -2567,6 +2662,50 @@ export default function Configuration() {
   localStorage.removeItem('smart-student-evaluations');
   localStorage.removeItem('smart-student-evaluation-results');
   LocalStorageManager.clearAttendance();
+  // Borrar resúmenes de asistencia por año (local y session) para evitar métricas obsoletas
+  try {
+        const summaryKeys: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && /^smart-student-attendance-summary-\d{4}$/.test(k)) summaryKeys.push(k);
+        }
+        summaryKeys.forEach(k => { try { localStorage.removeItem(k); } catch {} });
+        // También limpiar en sessionStorage si existiera
+        const sKeys: string[] = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (k && /^smart-student-attendance-summary-\d{4}$/.test(k)) sKeys.push(k);
+        }
+        sKeys.forEach(k => { try { sessionStorage.removeItem(k); } catch {} });
+      } catch (e) {
+        console.warn('No se pudieron limpiar resúmenes de asistencia:', e);
+      }
+
+      // NUEVO: Eliminar datos de pruebas (tests) y calificaciones de pruebas
+      try {
+        const testsRemoval: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (k === 'smart-student-tests' || k.startsWith('smart-student-tests_') || k.startsWith('smart-student-test-reviews_')) {
+            testsRemoval.push(k);
+          }
+        }
+        testsRemoval.forEach(k => localStorage.removeItem(k));
+        // grades base key
+        localStorage.removeItem('smart-student-test-grades');
+      } catch (e) {
+        console.warn('No se pudieron limpiar datos de pruebas:', e);
+      }
+
+      // NUEVO: Eliminar envíos y calificaciones (tareas/entregas históricas utilizadas por herramientas previas)
+      try {
+        ['smart-student-submissions', 'smart-student-grades', 'smart-student-teacher-feedback'].forEach(k => {
+          try { localStorage.removeItem(k); } catch {}
+        });
+      } catch (e) {
+        console.warn('No se pudieron limpiar claves de envíos/calificaciones:', e);
+      }
 
       // ✅ NUEVO: Eliminar presentaciones por usuario (todas las claves smart-student-slides-*)
       try {
@@ -2598,14 +2737,59 @@ export default function Configuration() {
       try {
         const yearKeysPattern = /^(smart-student-(?:courses|sections|subjects|students|teachers|teacher-assignments|student-assignments))-\d{4}$/;
         const toRemoveYear: string[] = [];
+        // Recolectar claves base por año y sus artefactos chunked
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
           if (!k) continue;
-          if (yearKeysPattern.test(k)) toRemoveYear.push(k);
+          if (yearKeysPattern.test(k)) {
+            toRemoveYear.push(k);
+            // También considerar posibles sufijos de chunking
+            const parts = [`${k}__parts`, `${k}__where`];
+            parts.forEach(p => { if (localStorage.getItem(p) !== null) toRemoveYear.push(p); });
+            let idx = 0;
+            while (localStorage.getItem(`${k}__part_${idx}`) !== null) {
+              toRemoveYear.push(`${k}__part_${idx}`);
+              idx++;
+            }
+          }
         }
-        toRemoveYear.forEach(k => localStorage.removeItem(k));
+        toRemoveYear.forEach(k => { try { localStorage.removeItem(k); } catch {} });
       } catch (e) {
         console.warn('No se pudieron limpiar las claves por año:', e);
+      }
+
+      // NUEVO: Asegurar limpieza de artefactos chunked de claves principales
+      try {
+        [
+          'smart-student-courses',
+          'smart-student-sections',
+          'smart-student-subjects',
+          'smart-student-students',
+          'smart-student-teachers',
+          'smart-student-assignments',
+          'smart-student-teacher-assignments',
+          'smart-student-users',
+          'smart-student-tasks',
+          'smart-student-task-notifications',
+          'smart-student-task-comments',
+          'smart-student-evaluations',
+          'smart-student-evaluation-results',
+          'smart-student-submissions',
+          'smart-student-grades',
+          'smart-student-teacher-feedback',
+          'smart-student-tests',
+          'smart-student-test-grades',
+          'smart-student-communications'
+        ].forEach(removeLargeArtifacts);
+        // Asistencia (global y por año)
+        removeLargeArtifacts('smart-student-attendance');
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (/^smart-student-attendance-\d{4}$/.test(k)) removeLargeArtifacts(k);
+        }
+      } catch (e) {
+        console.warn('No se pudieron limpiar artefactos chunked:', e);
       }
 
       toast({
@@ -2625,6 +2809,14 @@ export default function Configuration() {
           defaultPasswordLength: 8,
           grading: getGradingConfig?.() || undefined
         } as any);
+        // Forzar estado inicial: año 2025 seleccionado y estructura vacía
+        try {
+          localStorage.setItem('admin-selected-year', '2025');
+        } catch {}
+        try {
+          // Crear claves por año 2025 vacías para que aparezca en los selectores
+          LocalStorageManager.bootstrapYear(2025);
+        } catch {}
       } catch {}
 
       // Refresh page
@@ -3795,7 +3987,7 @@ export default function Configuration() {
             <p className="text-sm text-muted-foreground mb-3">
               {translate('configBulkAttendanceDesc') || 'Record attendance by student, date and section. States: present, absent, tardy.'}
             </p>
-            <input type="file" accept=".xlsx,.xls" onChange={handleBulkAttendanceUpload} className="hidden" id="excel-attendance-file" />
+            <input type="file" accept=".csv,.xlsx,.xls" onChange={handleBulkAttendanceUpload} className="hidden" id="excel-attendance-file" />
             {/* Progreso de importación de asistencia */}
             <Dialog open={showAttendanceProgress} onOpenChange={setShowAttendanceProgress}>
               <DialogContent>
@@ -3847,7 +4039,7 @@ export default function Configuration() {
                   <Download className="w-4 h-4 mr-2" /> {t('configDownloadTemplateShort','Download')}
                 </Button>
                 <Button onClick={() => document.getElementById('excel-attendance-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
-                  <Upload className="w-4 h-4 mr-2" /> {t('configUploadAttendanceShort','Upload Excel')}
+                  <Upload className="w-4 h-4 mr-2" /> {t('configUploadAttendanceShort','Upload CSV/XLSX')}
                 </Button>
                 <Button onClick={downloadAttendanceStudentsTemplate} variant="outline" className="h-11 border-indigo-300 text-indigo-700 hover:bg-indigo-50 hover:text-indigo-800 dark:border-indigo-500 dark:text-indigo-300 dark:hover:bg-indigo-900/40 dark:hover:text-indigo-200">
                   <Download className="w-4 h-4 mr-2" /> {t('configDownloadStudentsTemplate','Download Students')}

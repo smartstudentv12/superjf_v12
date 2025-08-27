@@ -201,6 +201,16 @@ const adminCards = [
     colorClass: 'red',
     showBadge: true, // Para mostrar la burbuja de notificación de solicitudes de contraseña
   },
+  // Nueva tarjeta Asistencia (solo admin)
+  {
+    titleKey: 'cardAttendanceTitle',
+    descKey: 'cardAttendanceDesc',
+    btnKey: 'cardAttendanceBtn',
+    targetPage: '/dashboard/asistencia',
+    icon: UserCheck,
+    colorClass: 'emerald',
+    showBadge: false,
+  },
   // Nueva tarjeta Calendario (solo admin)
   {
     titleKey: 'cardCalendarTitle',

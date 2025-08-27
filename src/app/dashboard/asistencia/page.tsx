@@ -30,6 +30,7 @@ import type { Locale } from 'date-fns';
 import { es as esLocale, enGB } from 'date-fns/locale';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import { LocalStorageManager } from '@/lib/education-utils';
 
 // Tipos de datos
 interface Student {
@@ -50,6 +51,9 @@ interface AttendanceRecord {
   teacherUsername: string;
   notes?: string;
   timestamp: string;
+  // Raw ids para filtros agregados admin
+  rawCourseId?: string;
+  rawSectionId?: string;
 }
 
 interface AttendanceStats {
@@ -92,6 +96,10 @@ const parseLocalDate = (ymd: string) => {
   const [y, m, d] = ymd.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1);
 };
+
+// Utilidades para clave de curso+sección y normalización
+const makeCourseKey = (courseId: string, sectionId: string) => `${courseId}-${sectionId}`;
+const toDayKey = (isoOrYmd: string) => String(isoOrYmd).slice(0, 10);
 
 // --- Calendario Admin: utilidades para detectar días no laborables ---
 type VacationRange = { start?: string; end?: string };
@@ -156,38 +164,159 @@ export default function AttendancePage() {
   // selectedCourse es un ID compuesto courseId-sectionId
   const [selectedCourse, setSelectedCourse] = useState<string>('');
   const [selectedSubject, setSelectedSubject] = useState<string>('');
-  const [selectedDate, setSelectedDate] = useState<string>(toLocalDateString(new Date()));
-  const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
-  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    // Inicializar fecha respetando 'admin-selected-year' si existe (mismo día/mes)
+    try {
+      const saved = Number(localStorage.getItem('admin-selected-year') || '');
+      const now = new Date();
+      const baseYear = Number.isFinite(saved) && saved > 0 ? saved : now.getFullYear();
+      const month = now.getMonth();
+      const day = now.getDate();
+      const maxDay = new Date(baseYear, month + 1, 0).getDate();
+      const dt = new Date(baseYear, month, Math.min(day, maxDay));
+      return toLocalDateString(dt);
+    } catch {
+      return toLocalDateString(new Date());
+    }
+  });
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => parseLocalDate(toLocalDateString(new Date())).getMonth());
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('admin-selected-year') || '');
+      return Number.isFinite(saved) && saved > 0 ? saved : new Date().getFullYear();
+    } catch {
+      return new Date().getFullYear();
+    }
+  });
   const [searchTerm, setSearchTerm] = useState<string>('');
   
   // Datos
   const [students, setStudents] = useState<Student[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [mySubjects, setMySubjects] = useState<string[]>([]);
+  // Dispone de combos curso-sección; para admin se llena con todas las secciones del año
   const [teacherCourseSections, setTeacherCourseSections] = useState<Array<{ id: string; courseId: string; sectionId: string; label: string }>>([]);
+  // Filtros Admin
+  const isAdmin = (user?.role === 'admin');
+  const [availableYears, setAvailableYears] = useState<number[]>([]);
+  // Niveles fijos: 'basica' y 'media' con etiquetas traducibles
+  const LEVEL_OPTIONS = useMemo(() => (
+    language === 'es'
+      ? [ { key: 'basica', label: 'Básica' }, { key: 'media', label: 'Media' } ]
+      : [ { key: 'basica', label: 'Basic' }, { key: 'media', label: 'Secondary' } ]
+  ), [language]);
+  const [availableLevels, setAvailableLevels] = useState<string[]>([]);
+  const [availableCourses, setAvailableCourses] = useState<Array<{ id: string; name: string; level?: string }>>([]);
+  const [availableSections, setAvailableSections] = useState<Array<{ id: string; name: string; courseId: string }>>([]);
+  const [selectedLevel, setSelectedLevel] = useState<string>('__all__');
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('');
   const [dailyAttendance, setDailyAttendance] = useState<Record<string, 'present' | 'absent' | 'late' | 'excused'>>({});
   const [nonWorkingReason, setNonWorkingReason] = useState<null | 'holiday' | 'summer' | 'winter' | 'weekend'>(null);
 
-  // Derivados del selectedCourse
+  // Derivados del selectedCourse: priorizar combos ya calculados
   const selectedCourseIds = useMemo(() => {
     if (!selectedCourse) return { courseId: '', sectionId: '' };
+    const combo = teacherCourseSections.find(cs => cs.id === selectedCourse);
+    if (combo) return { courseId: combo.courseId, sectionId: combo.sectionId };
+    // Fallback legacy: intentar detectar uuid-uuid (5+5 partes)
     const parts = selectedCourse.split('-');
     if (parts.length >= 10) {
-      // UUIDv4 course + section (5 y 5 bloques)
       return { courseId: parts.slice(0, 5).join('-'), sectionId: parts.slice(5, 10).join('-') };
     }
+    // Fallback legacy 2: separador '::'
     const [courseId, sectionId] = selectedCourse.split('::');
+    // Fallback final: intentar dividir por último '-'
+    if (!courseId && !sectionId && selectedCourse.includes('-')) {
+      const idx = selectedCourse.lastIndexOf('-');
+      return { courseId: selectedCourse.slice(0, idx), sectionId: selectedCourse.slice(idx + 1) };
+    }
     return { courseId: courseId || '', sectionId: sectionId || '' };
-  }, [selectedCourse]);
+  }, [selectedCourse, teacherCourseSections]);
 
   // Cargar datos iniciales
   useEffect(() => {
-    if (user && user.role === 'teacher') {
+    if (!user) return;
+    if (user.role === 'teacher') {
       loadTeacherData();
+      loadAttendanceRecords();
+    } else if (user.role === 'admin') {
+      loadAdminData();
       loadAttendanceRecords();
     }
   }, [user]);
+
+  // Carga datos base para Admin (todos los cursos/secciones del año seleccionado)
+  const normalizeLevel = (raw: any): 'basica' | 'media' | null => {
+    if (!raw) return null;
+    const s = String(raw).toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+    // Básica
+    if (/(basica|basico|basic|primary|primaria|elementary)/.test(s)) return 'basica';
+    // Media / Secundaria / High School
+    if (/(media|secundaria|secondary|high|highschool|hs)/.test(s)) return 'media';
+    return null;
+  };
+
+  const loadAdminData = () => {
+    try {
+      // Años disponibles
+      const years = LocalStorageManager.listYears();
+      setAvailableYears(years);
+
+      // Cursos/secciones del año (raw)
+      const coursesRaw: any[] = LocalStorageManager.getCoursesForYear(selectedYear) || [];
+      const sectionsRaw: any[] = LocalStorageManager.getSectionsForYear(selectedYear) || [];
+
+  // Niveles disponibles: fijos (Básica, Media)
+  setAvailableLevels(LEVEL_OPTIONS.map(o => o.key));
+
+      // Normalizar cursos y secciones con ids no vacíos
+      const normCourses = coursesRaw.map((c: any, i: number) => {
+        const id = String(c.id ?? c.courseId ?? c.uuid ?? c.UUID ?? c.key ?? c.code ?? `auto-course-${i}`);
+        const name = String(c.fullName || c.displayName || c.longName || c.label || c.gradeName || c.name || 'Curso');
+        return { id, name, level: c?.level };
+      });
+      const normSections = sectionsRaw.map((s: any, i: number) => {
+        const id = String(s.id ?? s.sectionId ?? `auto-section-${i}`);
+        let courseId = String(s.courseId || (s.course && (s.course.id || s.courseId)) || '');
+        if (!courseId) courseId = 'unknown-course';
+        const name = String(s.fullName || s.displayName || s.longName || s.label || s.name || 'Sección');
+        return { id, name, courseId };
+      });
+      setAvailableCourses(normCourses);
+      setAvailableSections(normSections);
+
+      // Construir lista global de curso-sección para la UI (y para obtener etiquetas)
+      const byCourseId = new Map<string, { id: string; name: string; level?: string }>(
+        normCourses.map(c => [c.id, c]) as any
+      );
+      const combos: Array<{ id: string; courseId: string; sectionId: string; label: string }> = [];
+      for (const s of normSections) {
+        const sectionId = s.id;
+        const courseId = s.courseId;
+        const course = byCourseId.get(courseId);
+        const courseName = course?.name || translate('course');
+        const sectionName = s.name || '';
+        // Evitar ids vacíos, aunque ya están normalizados
+        const id = `${courseId}-${sectionId}`;
+        combos.push({ id, courseId, sectionId, label: `${courseName} ${sectionName}`.trim() });
+      }
+      // Ordenar por etiqueta
+      combos.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
+      setTeacherCourseSections(combos);
+
+  // Admin: no autoseleccionar; esperar que el usuario elija Nivel → Curso → Sección
+  if (combos.length === 0) {
+        // Limpiar si no hay datos
+        setSelectedCourse('');
+        setSelectedCourseId('');
+        setSelectedSectionId('');
+        setStudents([]);
+      }
+    } catch (e) {
+      console.error('Error loading admin data:', e);
+    }
+  };
 
   const loadTeacherData = () => {
     try {
@@ -314,13 +443,24 @@ export default function AttendancePage() {
   // Cargar estudiantes de una sección específica usando smart-student-student-assignments
   const loadStudentsForSection = (sectionId: string, usersCache?: any[]) => {
     try {
-      const users = usersCache || JSON.parse(localStorage.getItem('smart-student-users') || '[]');
-      const studentAssignments = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
+      // Preferir colecciones por año
+      const studentsYear = LocalStorageManager.getStudentsForYear(selectedYear) || [];
+      const users = usersCache || studentsYear;
+      const assignmentsYear = LocalStorageManager.getStudentAssignmentsForYear(selectedYear) || [];
+      // Fallback global si vacío
+      const studentAssignments = (assignmentsYear && assignmentsYear.length > 0)
+        ? assignmentsYear
+        : JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
       const studentIds = studentAssignments
         .filter((sa: any) => sa.sectionId === sectionId)
         .map((sa: any) => sa.studentId || sa.studentUsername);
       const assigned = users.filter((u: any) => u.role === 'student' && (studentIds.includes(u.id) || studentIds.includes(u.username)));
-      setStudents(assigned);
+      setStudents(assigned.map((s: any) => ({
+        username: s.username,
+        displayName: s.displayName || s.name || s.username,
+        activeCourses: Array.isArray(s.activeCourses) ? s.activeCourses : [],
+        id: s.id
+      })));
     } catch (e) {
       console.error('Error loading students for section:', e);
     }
@@ -328,48 +468,129 @@ export default function AttendancePage() {
 
   const loadAttendanceRecords = () => {
     try {
-      const stored = localStorage.getItem('smart-student-attendance');
-      if (stored) {
-        const records = JSON.parse(stored);
-        // ✅ Asistencia compartida: cargar TODOS los registros (independiente del profesor)
-        setAttendanceRecords(records);
-      }
+      // Cargar asistencia por año desde el Admin (Configuration) usando almacenamiento segmentado
+      const yearRecords = LocalStorageManager.getAttendanceForYear(selectedYear) || [];
+      // Mapa de estudiantes por id -> username para transformar
+      const studentsYear: any[] = LocalStorageManager.getStudentsForYear(selectedYear) || [];
+      const byId = new Map<string, any>();
+      for (const s of studentsYear) if (s && s.id) byId.set(String(s.id), s);
+      const mapped: AttendanceRecord[] = yearRecords.map((r: any) => {
+        const u = byId.get(String(r.studentId));
+        const studentUsername = u?.username || String(r.studentId);
+        const date = toDayKey(String(r.date));
+        const course = makeCourseKey(String(r.courseId || ''), String(r.sectionId || ''));
+        return {
+          id: r.id || `att-${r.studentId}-${r.sectionId}-${date}`,
+          studentUsername,
+          date,
+          status: (r.status || 'present'),
+          subject: 'General',
+          course,
+          teacherUsername: '',
+          notes: r.comment,
+          timestamp: r.updatedAt || r.createdAt || new Date().toISOString(),
+          rawCourseId: String(r.courseId || ''),
+          rawSectionId: String(r.sectionId || '')
+        };
+      });
+      setAttendanceRecords(mapped);
     } catch (error) {
       console.error('Error loading attendance records:', error);
+      setAttendanceRecords([]);
     }
   };
 
+  // Helper para aplicar cambio de año de forma consistente (ajustar fecha y resetear filtros dependientes)
+  const applyYearChange = useCallback((newYear: number) => {
+    setSelectedYear(newYear);
+    // Ajustar fecha al mismo día/mes en el nuevo año (clamp a fin de mes)
+    try {
+      const cur = parseLocalDate(selectedDate);
+      const month = cur.getMonth();
+      const day = cur.getDate();
+      const maxDay = new Date(newYear, month + 1, 0).getDate();
+      const nd = new Date(newYear, month, Math.min(day, maxDay));
+      setSelectedDate(toLocalDateString(nd));
+    } catch {}
+    // Resetear filtros dependientes (flujo Admin)
+    setSelectedLevel('__all__');
+    setSelectedCourseId('');
+    setSelectedSectionId('');
+    setSelectedCourse('');
+    setStudents([]);
+    // Persistir selección de año para sincronizar con otros módulos Admin
+    try { localStorage.setItem('admin-selected-year', String(newYear)); } catch {}
+  }, [selectedDate]);
+
+  // Sincronizar cambios de 'admin-selected-year' originados desde otras pestañas/modulos
+  useEffect(() => {
+    const handler = (e: StorageEvent) => {
+      if (e.key === 'admin-selected-year' && e.newValue) {
+        const y = parseInt(e.newValue, 10);
+        if (Number.isFinite(y)) applyYearChange(y);
+      }
+    };
+    window.addEventListener('storage', handler);
+    return () => window.removeEventListener('storage', handler);
+  }, [applyYearChange]);
+
+  // Recargar catálogos y asistencia cuando cambia el año seleccionado
+  useEffect(() => {
+    if (!user) return;
+    if (user.role === 'admin') {
+      loadAdminData();
+      loadAttendanceRecords();
+    } else if (user.role === 'teacher') {
+      loadTeacherData();
+      loadAttendanceRecords();
+    }
+  }, [selectedYear, user]);
+
+  // Sincronizar tras importaciones (otras pestañas) para el año actual
+  useEffect(() => {
+    const onAttChanged = () => loadAttendanceRecords();
+    // @ts-ignore: evento custom desde el módulo Admin
+    window.addEventListener('attendanceChanged', onAttChanged);
+    return () => {
+      // @ts-ignore
+      window.removeEventListener('attendanceChanged', onAttChanged);
+    };
+  }, [selectedYear]);
+
   const saveAttendanceRecord = (record: AttendanceRecord) => {
     try {
-      const stored = JSON.parse(localStorage.getItem('smart-student-attendance') || '[]');
-      // ✅ Asistencia única por estudiante-fecha-curso (independiente de profesor/asignatura)
-      const existingIndex = stored.findIndex((r: AttendanceRecord) => 
-        r.studentUsername === record.studentUsername &&
-        r.date === record.date &&
-        r.course === record.course
-      );
+      // Persistir también en almacenamiento por año (único por día/estudiante)
+      const { courseId, sectionId } = selectedCourseIds;
+      const studentsYear: any[] = LocalStorageManager.getStudentsForYear(selectedYear) || [];
+      const byUsername = new Map<string, any>(studentsYear.map((s: any) => [String(s.username || '').toLowerCase(), s]));
+      const student = byUsername.get(String(record.studentUsername || '').toLowerCase());
+      const studentId = student?.id || record.studentUsername; // fallback
+      const iso = `${record.date}T00:00:00.000Z`;
 
-      if (existingIndex >= 0) {
-        stored[existingIndex] = record;
-      } else {
-        stored.push(record);
-      }
+      const existing = LocalStorageManager.getAttendanceForYear(selectedYear) || [];
+      const key = `${toDayKey(iso)}:${studentId}`;
+      const index = existing.findIndex((r: any) => `${toDayKey(String(r.date))}:${String(r.studentId)}` === key);
+      const canonical = {
+        id: index >= 0 ? existing[index].id : `att-${studentId}-${sectionId}-${toDayKey(iso)}`,
+        date: iso,
+        courseId: courseId || (existing[index]?.courseId ?? ''),
+        sectionId: sectionId || (existing[index]?.sectionId ?? ''),
+        studentId,
+        status: record.status,
+        comment: record.notes,
+        createdAt: index >= 0 ? (existing[index].createdAt || new Date().toISOString()) : new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      if (index >= 0) existing[index] = canonical; else existing.push(canonical);
+      LocalStorageManager.setAttendanceForYear(selectedYear, existing);
 
-      const newValue = JSON.stringify(stored);
-      const oldValue = localStorage.getItem('smart-student-attendance');
-      localStorage.setItem('smart-student-attendance', newValue);
-      // Notificar a otros módulos (dashboard/campana) para actualizar contadores
-      try {
-        window.dispatchEvent(new StorageEvent('storage', {
-          key: 'smart-student-attendance',
-          oldValue,
-          newValue,
-          storageArea: localStorage,
-        }));
-      } catch {}
-  try { window.dispatchEvent(new CustomEvent('updateDashboardCounts', { detail: { source: 'attendance', action: 'save' } })); } catch {}
-  try { window.dispatchEvent(new CustomEvent('notificationsUpdated', { detail: { source: 'attendance', action: 'save' } })); } catch {}
+      // Mantener compatibilidad: refrescar estado local mapeado
       loadAttendanceRecords();
+
+      // Notificaciones UI
+      try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { action: 'save', year: selectedYear } })); } catch {}
+      try { window.dispatchEvent(new CustomEvent('updateDashboardCounts', { detail: { source: 'attendance', action: 'save' } })); } catch {}
+      try { window.dispatchEvent(new CustomEvent('notificationsUpdated', { detail: { source: 'attendance', action: 'save' } })); } catch {}
     } catch (error) {
       console.error('Error saving attendance record:', error);
     }
@@ -402,31 +623,23 @@ export default function AttendancePage() {
   // Limpiar marcas del día: elimina registros persistidos y refresca el calendario
   const clearMarks = useCallback(() => {
     try {
-      const all: AttendanceRecord[] = JSON.parse(localStorage.getItem('smart-student-attendance') || '[]');
-      // ✅ Borrar para el día y curso/ sección seleccionados, independiente de profesor/asignatura
-      const filtered = all.filter((r: AttendanceRecord) => !(
-        r.date === selectedDate &&
-        r.course === selectedCourse
+      // Borrar registros del día/curso seleccionado en almacenamiento por año
+      const { courseId, sectionId } = selectedCourseIds;
+      const all = LocalStorageManager.getAttendanceForYear(selectedYear) || [];
+      const before = all.length;
+      const filtered = all.filter((r: any) => !(
+        toDayKey(String(r.date)) === selectedDate &&
+        String(r.courseId || '') === String(courseId || '') &&
+        String(r.sectionId || '') === String(sectionId || '')
       ));
-
-      if (filtered.length !== all.length) {
-        const oldValue = localStorage.getItem('smart-student-attendance');
-        const newValue = JSON.stringify(filtered);
-        localStorage.setItem('smart-student-attendance', newValue);
-        // Notificar a otros módulos (dashboard/campana) para actualizar contadores
-        try {
-          window.dispatchEvent(new StorageEvent('storage', {
-            key: 'smart-student-attendance',
-            oldValue,
-            newValue,
-            storageArea: localStorage,
-          }));
-        } catch {}
-  try { window.dispatchEvent(new CustomEvent('updateDashboardCounts', { detail: { source: 'attendance', action: 'clear' } })); } catch {}
-  try { window.dispatchEvent(new CustomEvent('notificationsUpdated', { detail: { source: 'attendance', action: 'clear' } })); } catch {}
+      if (filtered.length !== before) {
+        LocalStorageManager.setAttendanceForYear(selectedYear, filtered);
+        try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { action: 'clear', year: selectedYear } })); } catch {}
+        try { window.dispatchEvent(new CustomEvent('updateDashboardCounts', { detail: { source: 'attendance', action: 'clear' } })); } catch {}
+        try { window.dispatchEvent(new CustomEvent('notificationsUpdated', { detail: { source: 'attendance', action: 'clear' } })); } catch {}
       }
 
-      // Reset estado local y recargar desde storage para refrescar el calendario
+      // Reset estado local y recargar
       setDailyAttendance({});
       loadAttendanceRecords();
     } catch (e) {
@@ -521,9 +734,107 @@ export default function AttendancePage() {
     return true;
   });
 
+  // --- Agregados para Admin: conteos por filtros sin requerir curso/sección ---
+  const adminScope = useMemo(() => {
+    if (!isAdmin) return null;
+    const levelKey = selectedLevel && selectedLevel !== '__all__' ? selectedLevel : null;
+    // Selección de cursos por nivel
+    const courseIdsByLevel = new Set<string>(
+      availableCourses
+        .filter(c => !levelKey || normalizeLevel(c.level) === levelKey)
+        .map(c => c.id)
+    );
+    // Si hay curso elegido, restringir
+    const courseIds = new Set<string>();
+    if (selectedCourseId && courseIdsByLevel.has(selectedCourseId)) {
+      courseIds.add(selectedCourseId);
+    } else {
+      courseIdsByLevel.forEach(id => courseIds.add(id));
+    }
+    // Secciones en alcance
+    let sections = availableSections.filter(s => courseIds.has(s.courseId));
+    if (selectedSectionId) {
+      sections = sections.filter(s => s.id === selectedSectionId);
+    }
+    const sectionIds = new Set<string>(sections.map(s => s.id));
+    const compositeIds = new Set<string>(sections.map(s => `${s.courseId}-${s.id}`));
+    return { courseIds, sectionIds, compositeIds };
+  }, [isAdmin, availableCourses, availableSections, selectedLevel, selectedCourseId, selectedSectionId]);
+
+  const adminAggregates = useMemo(() => {
+    if (!isAdmin || !adminScope) return null;
+    try {
+      // Si no hay catálogos del año (cursos/secciones), usar un Fallback basado solo en registros
+      const hasCatalog = (availableSections?.length || 0) > 0;
+
+      if (!hasCatalog || adminScope.sectionIds.size === 0) {
+        // Fallback: contar por el día seleccionado sobre todos los registros del año
+        const day = selectedDate;
+        let present = 0, absent = 0, late = 0, excused = 0, totalMarks = 0;
+        attendanceRecords.forEach(r => {
+          if (r.date !== day) return;
+          totalMarks++;
+          if (r.status === 'present') present++;
+          else if (r.status === 'absent') absent++;
+          else if (r.status === 'late') late++;
+          else if (r.status === 'excused') excused++;
+        });
+        // Total estudiantes (fallback): únicos vistos en registros del año seleccionado
+        const yearStr = String(selectedYear) + '-';
+        const uniqueStudents = new Set<string>();
+        attendanceRecords.forEach(r => { if (String(r.date).startsWith(yearStr)) uniqueStudents.add(String(r.studentUsername)); });
+        return {
+          totalStudents: uniqueStudents.size,
+          dayCounts: { present, absent, late, excused, totalMarks }
+        };
+      }
+
+      // Camino normal con catálogos disponibles: filtrar por secciones en alcance
+      const assignments = LocalStorageManager.getStudentAssignmentsForYear(selectedYear) || [];
+      const studentsYear = LocalStorageManager.getStudentsForYear(selectedYear) || [];
+      const studentById = new Map<string, any>();
+      studentsYear.forEach((s: any) => { if (s?.id) studentById.set(String(s.id), s); });
+      const inScopeAssignments = assignments.filter((a: any) => adminScope.sectionIds.has(String(a.sectionId)));
+      let uniqueStudentIds = new Set<string>(inScopeAssignments.map((a: any) => String(a.studentId || a.studentUsername)));
+      // Si no hay asignaciones, estimar estudiantes únicos desde registros de asistencia en el alcance
+      if (uniqueStudentIds.size === 0) {
+        const ids = new Set<string>();
+        attendanceRecords.forEach(r => {
+          const inComposite = adminScope.compositeIds.has(r.course);
+          const inSection = r.rawSectionId ? adminScope.sectionIds.has(String(r.rawSectionId)) : false;
+          if (inComposite || inSection) ids.add(String(r.studentUsername));
+        });
+        uniqueStudentIds = ids;
+      }
+
+      // Conteos del día seleccionado por estado, restringidos al alcance
+      const day = selectedDate;
+      let present = 0, absent = 0, late = 0, excused = 0, totalMarks = 0;
+      attendanceRecords.forEach(r => {
+        if (r.date !== day) return;
+        const inComposite = adminScope.compositeIds.has(r.course);
+        const inSection = r.rawSectionId ? adminScope.sectionIds.has(String(r.rawSectionId)) : false;
+        if (!inComposite && !inSection) return;
+        totalMarks++;
+        if (r.status === 'present') present++;
+        else if (r.status === 'absent') absent++;
+        else if (r.status === 'late') late++;
+        else if (r.status === 'excused') excused++;
+      });
+
+      return {
+        totalStudents: uniqueStudentIds.size,
+        dayCounts: { present, absent, late, excused, totalMarks }
+      };
+    } catch (e) {
+      console.error('Error computing admin aggregates:', e);
+      return { totalStudents: 0, dayCounts: { present: 0, absent: 0, late: 0, excused: 0, totalMarks: 0 } };
+    }
+  }, [isAdmin, adminScope, selectedYear, selectedDate, attendanceRecords]);
+
   // Cargar asistencia del día seleccionado
   useEffect(() => {
-    const dayRecords = getAttendanceForDate(selectedDate);
+  const dayRecords = getAttendanceForDate(selectedDate);
     const dayAttendance: Record<string, 'present' | 'absent' | 'late' | 'excused'> = {};
     
     dayRecords.forEach(record => {
@@ -549,6 +860,31 @@ export default function AttendancePage() {
     return () => window.removeEventListener('storage', handler);
   }, [selectedDate]);
 
+  // Recargar asistencia cuando cambie el año o cuando haya eventos de importación/actualización
+  useEffect(() => {
+    loadAttendanceRecords();
+    // Si es admin, refrescar catálogo de cursos/secciones al cambiar de año
+    if (isAdmin) {
+      loadAdminData();
+    }
+  }, [selectedYear]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (e.key === 'smart-student-attendance' || /^smart-student-attendance-\d{4}$/.test(e.key)) {
+        loadAttendanceRecords();
+      }
+    };
+    const onChanged = () => loadAttendanceRecords();
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('attendanceChanged', onChanged as any);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('attendanceChanged', onChanged as any);
+    };
+  }, []);
+
   // Sincronizar mes/año del calendario con la fecha seleccionada del encabezado/input
   useEffect(() => {
   // Usar parseo local para evitar desfases por zona horaria
@@ -556,7 +892,11 @@ export default function AttendancePage() {
     const m = d.getMonth();
     const y = d.getFullYear();
     if (m !== selectedMonth) setSelectedMonth(m);
-    if (y !== selectedYear) setSelectedYear(y);
+    if (y !== selectedYear) {
+      setSelectedYear(y);
+      // Persistir admin-selected-year para sincronizar con otros módulos Admin
+      try { localStorage.setItem('admin-selected-year', String(y)); } catch {}
+    }
   }, [selectedDate]);
 
   // Cuando cambia el curso-sección seleccionado, recargar estudiantes de esa sección
@@ -566,23 +906,29 @@ export default function AttendancePage() {
     if (sectionId) loadStudentsForSection(sectionId);
   }, [selectedCourse]);
 
-  // Escuchar cambios en asignaciones del Admin en tiempo real para refrescar selector
+  // Listeners según rol para refrescar catálogos
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === 'smart-student-teacher-assignments' || e.key === 'smart-student-admin-sections' || e.key === 'smart-student-admin-courses') {
-        loadTeacherData();
+      if (user?.role === 'teacher') {
+        if (e.key === 'smart-student-teacher-assignments' || e.key === 'smart-student-admin-sections' || e.key === 'smart-student-admin-courses') {
+          loadTeacherData();
+        }
+      } else if (user?.role === 'admin') {
+        if (e.key === 'smart-student-admin-sections' || e.key === 'smart-student-admin-courses' || /^smart-student-.*-\d{4}$/.test(e.key || '')) {
+          loadAdminData();
+        }
       }
     };
-    const handleCustom = () => loadTeacherData();
+    const handleTeacherCustom = () => { if (user?.role === 'teacher') loadTeacherData(); };
     window.addEventListener('storage', handleStorage);
-    window.addEventListener('teacherAssignmentsChanged', handleCustom as any);
+    window.addEventListener('teacherAssignmentsChanged', handleTeacherCustom as any);
     return () => {
       window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('teacherAssignmentsChanged', handleCustom as any);
+      window.removeEventListener('teacherAssignmentsChanged', handleTeacherCustom as any);
     };
-  }, []);
+  }, [user]);
 
-  if (user?.role !== 'teacher') {
+  if (user?.role !== 'teacher' && user?.role !== 'admin') {
     return (
       <div className="container mx-auto p-6">
         <Card>
@@ -621,24 +967,117 @@ export default function AttendancePage() {
         </div>
         
         {/* Filtros principales */}
-        <div className="flex flex-wrap gap-2">
-          <Select value={selectedCourse} onValueChange={(v) => setSelectedCourse(v)}>
-            <SelectTrigger className="w-40">
-              <SelectValue placeholder={translate('attendanceSelectCourse') || 'Curso + Sección'} />
-            </SelectTrigger>
-            <SelectContent>
-              {teacherCourseSections.map(cs => (
-                <SelectItem
-                  key={cs.id}
-                  value={cs.id}
-                  className="hover:!bg-transparent focus:!bg-transparent data-[highlighted]:!bg-transparent data-[state=checked]:!bg-transparent data-[highlighted]:!text-current data-[state=checked]:!text-current focus-visible:!ring-0 outline-none"
-                >
-                  {cs.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        {isAdmin ? (
+          <div className="flex flex-wrap gap-2 items-center">
+            {/* Año */}
+            <Select value={String(selectedYear)} onValueChange={(v) => {
+              const newYear = parseInt(v, 10);
+              applyYearChange(newYear);
+            }}>
+              <SelectTrigger className="w-28">
+                <SelectValue placeholder={translate('calendarYear') || 'Año'} />
+              </SelectTrigger>
+              <SelectContent>
+                {availableYears.map((y) => (
+                  <SelectItem key={y} value={String(y)}>{y}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {/* Nivel */}
+            <Select value={selectedLevel} onValueChange={(v) => {
+              setSelectedLevel(v);
+              // Al cambiar nivel, reset curso y sección
+              setSelectedCourseId('');
+              setSelectedSectionId('');
+              setSelectedCourse('');
+            }}>
+              <SelectTrigger className="w-36">
+                <SelectValue placeholder={translate('level') || 'Nivel'} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">{translate('all') || 'Todos'}</SelectItem>
+                {LEVEL_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.key} value={opt.key}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {/* Curso */}
+            <Select 
+              value={selectedCourseId} 
+              onValueChange={(v) => {
+              setSelectedCourseId(v);
+              // Reset sección y selección compuesta
+              setSelectedSectionId('');
+              setSelectedCourse('');
+              }}
+              disabled={!selectedLevel || selectedLevel === '__all__'}
+            >
+              <SelectTrigger className="w-48" disabled={!selectedLevel || selectedLevel === '__all__'}>
+                <SelectValue placeholder={translate('course') || 'Curso'} />
+              </SelectTrigger>
+              <SelectContent>
+                {(availableCourses
+                  .filter(c => {
+                    if (!selectedLevel || selectedLevel === '__all__') return false;
+                    return normalizeLevel(c.level) === selectedLevel;
+                  })
+                ).map((c) => (
+                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {/* Sección */}
+            <Select 
+              value={selectedSectionId} 
+              onValueChange={(v) => {
+              setSelectedSectionId(v);
+              if (selectedCourseId && v) {
+                const composite = `${selectedCourseId}-${v}`;
+                setSelectedCourse(composite);
+                // Cargar estudiantes
+                loadStudentsForSection(v);
+              } else {
+                setSelectedCourse('');
+                setStudents([]);
+              }
+              }}
+              disabled={!selectedCourseId}
+            >
+              <SelectTrigger className="w-48" disabled={!selectedCourseId}>
+                <SelectValue placeholder={translate('section') || (language === 'es' ? 'Sección' : 'Section')} />
+              </SelectTrigger>
+              <SelectContent>
+                {availableSections
+                  .filter(s => selectedCourseId ? s.courseId === selectedCourseId : false)
+                  .map((s) => (
+                    <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <Select value={selectedCourse} onValueChange={(v) => setSelectedCourse(v)}>
+              <SelectTrigger className="w-40">
+                <SelectValue placeholder={translate('attendanceSelectCourse') || 'Curso + Sección'} />
+              </SelectTrigger>
+              <SelectContent>
+                {teacherCourseSections.map(cs => (
+                  <SelectItem
+                    key={cs.id}
+                    value={cs.id}
+                    className="hover:!bg-transparent focus:!bg-transparent data-[highlighted]:!bg-transparent data-[state=checked]:!bg-transparent data-[highlighted]:!text-current data-[state=checked]:!text-current focus-visible:!ring-0 outline-none"
+                  >
+                    {cs.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
       </div>
 
       {/* Navigation Tabs */}
@@ -671,25 +1110,31 @@ export default function AttendancePage() {
             {[
               { 
                 title: translate('attendanceTotalStudents'), 
-                value: filteredStudents.length, 
+                value: isAdmin && adminAggregates ? adminAggregates.totalStudents : filteredStudents.length, 
                 icon: Users, 
                 color: 'blue' 
               },
               { 
                 title: translate('presentToday'), 
-                value: Object.values(dailyAttendance).filter(status => status === 'present').length, 
+                value: isAdmin && adminAggregates 
+                  ? adminAggregates.dayCounts.present 
+                  : Object.values(dailyAttendance).filter(status => status === 'present').length, 
                 icon: UserCheck, 
                 color: 'green' 
               },
               { 
                 title: translate('absentToday'), 
-                value: Object.values(dailyAttendance).filter(status => status === 'absent').length, 
+                value: isAdmin && adminAggregates 
+                  ? adminAggregates.dayCounts.absent 
+                  : Object.values(dailyAttendance).filter(status => status === 'absent').length, 
                 icon: UserX, 
                 color: 'red' 
               },
               { 
                 title: translate('lateToday'), 
-                value: Object.values(dailyAttendance).filter(status => status === 'late').length, 
+                value: isAdmin && adminAggregates 
+                  ? adminAggregates.dayCounts.late 
+                  : Object.values(dailyAttendance).filter(status => status === 'late').length, 
                 icon: Clock, 
                 color: 'yellow' 
               }
@@ -879,6 +1324,7 @@ export default function AttendancePage() {
                       const newDate = new Date(newYear, newMonth, Math.min(day, maxDay));
                       setSelectedMonth(newMonth);
                       setSelectedYear(newYear);
+                      try { localStorage.setItem('admin-selected-year', String(newYear)); } catch {}
                       setSelectedDate(toLocalDateString(newDate));
                     }}
                   >
@@ -900,6 +1346,7 @@ export default function AttendancePage() {
                       const newDate = new Date(newYear, newMonth, Math.min(day, maxDay));
                       setSelectedMonth(newMonth);
                       setSelectedYear(newYear);
+                      try { localStorage.setItem('admin-selected-year', String(newYear)); } catch {}
                       setSelectedDate(toLocalDateString(newDate));
                     }}
                   >
