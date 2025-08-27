@@ -557,6 +557,52 @@ export default function AttendancePage() {
     };
   }, [selectedYear]);
 
+  // Nueva: reaccionar a cambios globales tras importación (años, cursos, secciones, asignaciones, usuarios)
+  useEffect(() => {
+    const onGlobalChange = () => {
+      try {
+        // Actualizar lista de años disponibles sin requerir refresco manual
+        setAvailableYears(LocalStorageManager.listYears());
+        if (!user) return;
+        if (user.role === 'admin') {
+          loadAdminData();
+          loadAttendanceRecords();
+        } else if (user.role === 'teacher') {
+          loadTeacherData();
+          loadAttendanceRecords();
+        }
+      } catch (e) {
+        console.warn('Global change handler failed:', e);
+      }
+    };
+    // @ts-ignore: eventos custom disparados desde Admin Configuración al importar
+    window.addEventListener('yearsChanged', onGlobalChange);
+    // @ts-ignore
+    window.addEventListener('coursesChanged', onGlobalChange);
+    // @ts-ignore
+    window.addEventListener('sectionsChanged', onGlobalChange);
+    // @ts-ignore
+    window.addEventListener('teacherAssignmentsChanged', onGlobalChange);
+    // @ts-ignore
+    window.addEventListener('studentAssignmentsChanged', onGlobalChange);
+    // @ts-ignore
+    window.addEventListener('usersUpdated', onGlobalChange);
+    return () => {
+      // @ts-ignore
+      window.removeEventListener('yearsChanged', onGlobalChange);
+      // @ts-ignore
+      window.removeEventListener('coursesChanged', onGlobalChange);
+      // @ts-ignore
+      window.removeEventListener('sectionsChanged', onGlobalChange);
+      // @ts-ignore
+      window.removeEventListener('teacherAssignmentsChanged', onGlobalChange);
+      // @ts-ignore
+      window.removeEventListener('studentAssignmentsChanged', onGlobalChange);
+      // @ts-ignore
+      window.removeEventListener('usersUpdated', onGlobalChange);
+    };
+  }, [user, selectedYear]);
+
   const saveAttendanceRecord = (record: AttendanceRecord) => {
     try {
       // Persistir también en almacenamiento por año (único por día/estudiante)

@@ -884,6 +884,20 @@ export class LocalStorageManager {
     this.removeLargeItem(key);
   }
 
+  // === NUEVO: Acceso compacto (sin expandir) para exportación/importación ===
+  static getAttendanceCompactForYear(year: number): any | null {
+    const key = this.keyWithYear(this.KEYS.ATTENDANCE, year);
+    const raw = this.getLargeItem(key);
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch { return raw; }
+  }
+
+  static setAttendanceCompactForYear(year: number, compact: any) {
+    const key = this.keyWithYear(this.KEYS.ATTENDANCE, year);
+    const value = typeof compact === 'string' ? compact : JSON.stringify(compact);
+    this.setLargeItem(key, value);
+  }
+
   static clearAttendance() {
     // Limpiar global
     this.removeLargeItem(this.KEYS.ATTENDANCE);

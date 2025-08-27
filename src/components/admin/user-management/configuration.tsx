@@ -44,6 +44,17 @@ export default function Configuration() {
     return v === key ? (fallback ?? key) : v;
   };
 
+  // Helper robusto para leer localStorage con JSON potencialmente corrupto
+  const safeGet = <T = any>(key: string, fallback: T): T => {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  };
+
   // Helpers: calcular resumen de asistencia
   const inferYearFromRows = (rows: any[]): number | undefined => {
     for (const r of rows) {
@@ -583,7 +594,7 @@ export default function Configuration() {
       console.log('📦 [EXPORTACIÓN BÁSICA] Usando exportación básica mejorada...');
       
       // ✅ MEJORAR EXPORTACIÓN: Asegurar que todos los usuarios tengan campos completos
-      const rawUsers = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+  const rawUsers = safeGet<any[]>('smart-student-users', []);
       const exportUsers = rawUsers.map((user: any) => {
         // Garantizar que cada usuario exportado tenga TODOS los campos necesarios para login
         return {
@@ -622,7 +633,7 @@ export default function Configuration() {
 
   // Incluir semestres académicos globales, si existen
   let semesters: any = null;
-  try { semesters = JSON.parse(localStorage.getItem('smart-student-semesters') || 'null'); } catch { semesters = null; }
+  semesters = safeGet<any>('smart-student-semesters', null);
 
   const years = LocalStorageManager.listYears();
   const perYear: Record<string, any> = {};
@@ -638,6 +649,18 @@ export default function Configuration() {
     };
   });
 
+  // ✅ NUEVO: asistencia por año y resúmenes por año
+  const attendancePerYear: Record<string, any> = {};
+  const attendanceSummaryPerYear: Record<string, any> = {};
+  years.forEach(y => {
+    try {
+      // Exportar en formato compacto tal como está guardado para evitar expandir a millones de filas
+      const compact = LocalStorageManager.getAttendanceCompactForYear(y);
+      if (compact) attendancePerYear[y] = compact; else attendancePerYear[y] = [];
+    } catch { attendancePerYear[y] = []; }
+    try { const s = LocalStorageManager.getAttendanceSummary(y); if (s) attendanceSummaryPerYear[y] = s; } catch {}
+  });
+
   const data = {
         // Legacy flat (último año seleccionado) para compatibilidad
         courses: LocalStorageManager.getCoursesForYear(selectedYear),
@@ -648,19 +671,24 @@ export default function Configuration() {
         assignments: LocalStorageManager.getStudentAssignmentsForYear(selectedYear),
         // Year-aware completo
         perYear,
+  attendancePerYear,
+  attendanceSummaryPerYear,
         config: LocalStorageManager.getConfig(),
         // Agregar usuarios administradores
-        administrators: JSON.parse(localStorage.getItem('smart-student-administrators') || '[]'),
+  administrators: safeGet<any[]>('smart-student-administrators', []),
         // Agregar asignaciones de profesores a cursos-secciones
-        teacherAssignments: JSON.parse(localStorage.getItem('smart-student-teacher-assignments') || '[]'),
+  teacherAssignments: safeGet<any[]>('smart-student-teacher-assignments', []),
         // ✅ NUEVA CARACTERÍSTICA: Incluir asignaciones de estudiantes
-        studentAssignments: JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]'),
+  studentAssignments: safeGet<any[]>('smart-student-student-assignments', []),
         // ✅ NUEVO: Incluir tareas/evaluaciones/comentarios/notificaciones/resultados/ asistencia
-        tasks: JSON.parse(localStorage.getItem('smart-student-tasks') || '[]'),
-        taskComments: JSON.parse(localStorage.getItem('smart-student-task-comments') || '[]'),
-        taskNotifications: JSON.parse(localStorage.getItem('smart-student-task-notifications') || '[]'),
-  evaluations: JSON.parse(localStorage.getItem('smart-student-evaluations') || '[]'),
+    tasks: safeGet<any[]>('smart-student-tasks', []),
+    taskComments: safeGet<any[]>('smart-student-task-comments', []),
+    taskNotifications: safeGet<any[]>('smart-student-task-notifications', []),
+  evaluations: safeGet<any[]>('smart-student-evaluations', []),
   attendance: LocalStorageManager.getAttendanceForYear(selectedYear),
+  // ✅ NUEVO: resultados de evaluaciones y calificaciones de pruebas
+  evaluationResults: safeGet<any[]>('smart-student-evaluation-results', []),
+  testGrades: safeGet<any[]>('smart-student-test-grades', []),
   // ✅ NUEVO: Incluir configuraciones del calendario admin por año
         calendarConfigs,
   // ✅ NUEVO: Incluir semestres académicos (1er y 2º)
@@ -693,12 +721,19 @@ export default function Configuration() {
           includeSlidesByUser: true
         },
         exportDate: new Date().toISOString(),
-        version: '2.4' // Actualizado: se incluyen comunicaciones y presentaciones compartidas
+  version: '2.5' // Actualizado: incluye asistencia por año, resúmenes y calificaciones de pruebas
       };
 
-      const dataStr = JSON.stringify(data, null, 2);
+      // Stringify robusto: manejar BigInt y reducir formato si es necesario
+      const replacer = (_k: string, v: any) => (typeof v === 'bigint' ? Number(v) : v);
+      let dataStr: string;
+      try {
+        dataStr = JSON.stringify(data, replacer, 2);
+      } catch (e1) {
+        console.warn('[EXPORT] stringify pretty falló, reintentando sin pretty:', e1);
+        dataStr = JSON.stringify(data, replacer);
+      }
       const dataBlob = new Blob([dataStr], { type: 'application/json' });
-      
       const link = document.createElement('a');
       link.href = URL.createObjectURL(dataBlob);
       link.download = `smart-student-backup-${new Date().toISOString().split('T')[0]}.json`;
@@ -710,9 +745,10 @@ export default function Configuration() {
         variant: 'default'
       });
     } catch (error) {
+      console.error('❌ [EXPORT ERROR] Error exportando datos:', error);
       toast({
         title: translate('configExportErrorTitle') || 'Error en exportación',
-        description: translate('configExportErrorDescription') || 'No se pudieron exportar los datos',
+        description: (error as Error)?.message || (translate('configExportErrorDescription') || 'No se pudieron exportar los datos'),
         variant: 'destructive'
       });
     }
@@ -788,6 +824,32 @@ export default function Configuration() {
         }
       }
 
+      // 3c) Asistencia por año y resúmenes
+      if (importedData.attendancePerYear && typeof importedData.attendancePerYear === 'object') {
+        try {
+          Object.entries(importedData.attendancePerYear as Record<string, any>).forEach(([yearStr, rowsOrCompact]) => {
+            const y = Number(yearStr);
+            if (!Number.isFinite(y)) return;
+            // Si viene compacto, guardarlo directo; si viene expandido (array), comprimir con setAttendanceForYear
+            if (Array.isArray(rowsOrCompact)) LocalStorageManager.setAttendanceForYear(y, rowsOrCompact);
+            else LocalStorageManager.setAttendanceCompactForYear(y, rowsOrCompact);
+          });
+        } catch (e) {
+          console.warn('No se pudo restaurar asistencia por año:', e);
+        }
+      }
+      if (importedData.attendanceSummaryPerYear && typeof importedData.attendanceSummaryPerYear === 'object') {
+        try {
+          Object.entries(importedData.attendanceSummaryPerYear as Record<string, any>).forEach(([yearStr, sum]) => {
+            const y = Number(yearStr);
+            if (!Number.isFinite(y) || !sum) return;
+            try { LocalStorageManager.setAttendanceSummary(y, sum); } catch {}
+          });
+        } catch (e) {
+          console.warn('No se pudo restaurar resúmenes de asistencia por año:', e);
+        }
+      }
+
       // Config
       if (importedData.config) {
         LocalStorageManager.setConfig(importedData.config);
@@ -832,12 +894,12 @@ export default function Configuration() {
       if (importedData.administrators) {
         localStorage.setItem('smart-student-administrators', JSON.stringify(importedData.administrators));
       }
-      if (importedData.teacherAssignments) {
+      if (Array.isArray(importedData.teacherAssignments) && importedData.teacherAssignments.length > 0) {
         LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, importedData.teacherAssignments);
       }
 
       // Asignaciones de estudiantes
-      if (importedData.studentAssignments) {
+      if (Array.isArray(importedData.studentAssignments) && importedData.studentAssignments.length > 0) {
         LocalStorageManager.setStudentAssignmentsForYear(selectedYear, importedData.studentAssignments);
       }
 
@@ -846,7 +908,18 @@ export default function Configuration() {
       if (importedData.taskComments) localStorage.setItem('smart-student-task-comments', JSON.stringify(importedData.taskComments));
       if (importedData.taskNotifications) localStorage.setItem('smart-student-task-notifications', JSON.stringify(importedData.taskNotifications));
       if (importedData.evaluations) localStorage.setItem('smart-student-evaluations', JSON.stringify(importedData.evaluations));
-  if (importedData.attendance) LocalStorageManager.setAttendance(importedData.attendance);
+  if (Array.isArray(importedData.attendance) && importedData.attendance.length > 0) LocalStorageManager.setAttendance(importedData.attendance);
+  if (importedData.evaluationResults) localStorage.setItem('smart-student-evaluation-results', JSON.stringify(importedData.evaluationResults));
+  if (importedData.testGrades) localStorage.setItem('smart-student-test-grades', JSON.stringify(importedData.testGrades));
+
+  // Notificar UI de cambios relevantes
+  try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { action: 'import', year: selectedYear } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('yearsChanged', { detail: { action: 'import' } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('coursesChanged', { detail: { source: 'import' } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('sectionsChanged', { detail: { source: 'import' } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('taskNotificationsUpdated', { detail: { action: 'import' } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('commentsUpdated', { detail: { action: 'import' } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('studentCommunicationsUpdated', { detail: { action: 'import' } })); } catch {}
 
       // ✅ NUEVO: Comunicaciones de profesores a estudiantes/curso-sección
       if (Array.isArray(importedData.communications)) {
@@ -1012,15 +1085,43 @@ export default function Configuration() {
         
         const importedData = JSON.parse(e.target?.result as string);
         
-        // Validate structure
-        if (!importedData.version || !importedData.courses) {
-          throw new Error(translate('configInvalidFileFormat') || 'Formato de archivo inválido');
+  // Validación flexible: aceptar si hay estructura reconocible, con o sin 'version'
+  const hasBasicCollections = Array.isArray(importedData?.courses);
+  const hasPerYear = importedData && typeof importedData.perYear === 'object' && Object.keys(importedData.perYear).length > 0;
+  const hasUsers = Array.isArray(importedData?.users);
+  const hasAttendancePerYear = importedData && typeof importedData.attendancePerYear === 'object';
+  const hasMetadatos = importedData && typeof importedData.metadatos === 'object';
+  const hasTasksOrEvals = Array.isArray(importedData?.tasks) || Array.isArray(importedData?.evaluations);
+  const recognizable = hasBasicCollections || hasPerYear || hasUsers || hasAttendancePerYear || hasMetadatos || hasTasksOrEvals;
+  if (!recognizable) {
+          // Si existe importador avanzado, permitir continuar por esa vía
+          if (typeof window.importarDesdeAdmin === 'function') {
+            console.warn('[IMPORTACIÓN] Estructura no estándar, usando importador avanzado…');
+            setPendingImportData(null);
+            setPendingImportInput(event.target as HTMLInputElement);
+            setShowImportConfirmDialog(true);
+            return;
+          }
+          toast({
+            title: translate('configImportErrorTitle') || 'Error en importación',
+            description: translate('configInvalidFileFormat') || 'Formato de archivo inválido',
+            variant: 'destructive'
+          });
+          return;
         }
         // Abrir modal del proyecto para confirmar
         setPendingImportData(importedData);
         setPendingImportInput(event.target as HTMLInputElement);
         setShowImportConfirmDialog(true);
       } catch (error) {
+        // Si falla el parseo pero existe importador avanzado, permitir continuar con confirmación
+        if (typeof window.importarDesdeAdmin === 'function') {
+          console.warn('[IMPORTACIÓN] JSON inválido, pero se detectó importador avanzado. Continuando con importación avanzada…');
+          setPendingImportData(null);
+          setPendingImportInput(event.target as HTMLInputElement);
+          setShowImportConfirmDialog(true);
+          return;
+        }
         toast({
           title: translate('configImportErrorTitle') || 'Error en importación',
           description: translate('configImportErrorDescription') || 'No se pudieron importar los datos. Verifica el formato del archivo.',
