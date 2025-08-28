@@ -111,6 +111,8 @@ export default function AdminCalendarPage() {
     if (loadedYear !== year) return;
     try {
       localStorage.setItem(storageKey(year), JSON.stringify(config));
+  // Notificar a otras vistas (Configuración, etc.) que el calendario del año cambió
+  try { window.dispatchEvent(new CustomEvent('calendarUpdated', { detail: { year } })); } catch {}
     } catch {}
   }, [config, year, loadedYear]);
 
@@ -118,6 +120,7 @@ export default function AdminCalendarPage() {
     try {
       localStorage.setItem(storageKey(year), JSON.stringify(config));
       setSavedAt(new Date());
+  try { window.dispatchEvent(new CustomEvent('calendarUpdated', { detail: { year } })); } catch {}
       // El popup/confirmación se mostrará al completar la sincronización con el servidor
     } catch {}
   };
@@ -138,6 +141,7 @@ export default function AdminCalendarPage() {
         title: translate('changedSavedTitle') || 'Cambios guardados',
         description: translate('changedSavedDesc') || '¡Perfecto! Los cambios han sido guardados y aplicados correctamente en todo el sistema.',
       });
+  try { window.dispatchEvent(new CustomEvent('calendarUpdated', { detail: { year } })); } catch {}
       setTimeout(()=> setSyncing('idle'), 1500);
     } catch {
       setSyncing('error');

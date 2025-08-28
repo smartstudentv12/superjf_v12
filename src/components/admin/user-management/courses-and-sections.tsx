@@ -25,6 +25,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { EducationCodeGenerator, LocalStorageManager, EducationAutomation } from '@/lib/education-utils';
+import NewYearDialog from './NewYearDialog';
 import { Course, Section, Subject } from '@/types/education';
 import { getSubjectsForCourseWithColors, getSubjectColor } from '@/lib/subjects-colors';
 import { getAllCourses } from '@/lib/books-data';
@@ -51,9 +52,7 @@ export default function CoursesAndSections() {
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [editingSection, setEditingSection] = useState<Section | null>(null);
 
-  // Year dialog state
-  const [newYearValue, setNewYearValue] = useState<string>(String(new Date().getFullYear()));
-  const [cloneFromCurrent, setCloneFromCurrent] = useState<boolean>(true);
+  // Year dialog state (migrado a componente reutilizable)
 
   // Form data
   const [courseForm, setCourseForm] = useState({
@@ -812,69 +811,32 @@ export default function CoursesAndSections() {
                 ))}
               </SelectContent>
             </Select>
-            <Dialog open={showYearDialog} onOpenChange={setShowYearDialog}>
-              <DialogTrigger asChild>
-                <Button
-                  variant="outline"
-                  className="border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-600 dark:text-amber-300 dark:hover:bg-amber-900/40"
-                  onClick={() => {
-                    setNewYearValue(String(new Date().getFullYear()));
-                    setCloneFromCurrent(true);
-                  }}
-                >
-                  {(translate('newYear') && translate('newYear') !== 'newYear') ? translate('newYear') : 'Nuevo Año'}
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-md">
-                <DialogHeader>
-                  <DialogTitle>{(translate('newYear') && translate('newYear') !== 'newYear') ? translate('newYear') : 'Nuevo Año'}</DialogTitle>
-                </DialogHeader>
-                <div className="space-y-4">
-                  <div>
-                    <Label htmlFor="newYearInput">{(translate('enterNewYear') && translate('enterNewYear') !== 'enterNewYear') ? translate('enterNewYear') : 'Ingresa el nuevo año (YYYY)'}</Label>
-                    <Input
-                      id="newYearInput"
-                      value={newYearValue}
-                      onChange={(e) => setNewYearValue(e.target.value.replace(/[^0-9]/g, '').slice(0,4))}
-                      placeholder={String(new Date().getFullYear())}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="text-sm">
-                      <div className="font-medium">{(translate('copyDataFromYear') && translate('copyDataFromYear') !== 'copyDataFromYear') ? translate('copyDataFromYear') : 'Copiar datos desde el año actual'}</div>
-                      <div className="text-muted-foreground">{selectedYear}</div>
-                    </div>
-                    <Switch checked={cloneFromCurrent} onCheckedChange={setCloneFromCurrent} />
-                  </div>
-                  <div className="flex gap-2 pt-2">
-                    <Button
-                      onClick={() => {
-                        const target = Number(newYearValue);
-                        if (!Number.isFinite(target) || String(target).length !== 4) {
-                          toast({ title: (translate('invalidYear') && translate('invalidYear') !== 'invalidYear') ? translate('invalidYear') : 'Año inválido', variant: 'destructive' });
-                          return;
-                        }
-                        try {
-                          LocalStorageManager.bootstrapYear(target, cloneFromCurrent ? selectedYear : undefined);
-                          const years = LocalStorageManager.listYears();
-                          setAvailableYears(years);
-                          setSelectedYear(target);
-                          setShowYearDialog(false);
-                          toast({ title: (translate('yearCreated') && translate('yearCreated') !== 'yearCreated') ? translate('yearCreated') : 'Año creado', description: String(target) });
-                        } catch (e) {
-                          toast({ title: (translate('error') && translate('error') !== 'error') ? translate('error') : 'Error', description: (translate('couldNotCreateYear') && translate('couldNotCreateYear') !== 'couldNotCreateYear') ? translate('couldNotCreateYear') : 'No se pudo crear el año', variant: 'destructive' });
-                        }
-                      }}
-                    >
-                      {(translate('create') && translate('create') !== 'create') ? translate('create') : 'Crear'}
-                    </Button>
-                    <Button variant="outline" onClick={() => setShowYearDialog(false)}>
-                      {(translate('cancel') && translate('cancel') !== 'cancel') ? translate('cancel') : 'Cancelar'}
-                    </Button>
-                  </div>
-                </div>
-              </DialogContent>
-            </Dialog>
+            <Button
+              variant="outline"
+              className="border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-600 dark:text-amber-300 dark:hover:bg-amber-900/40"
+              onClick={() => setShowYearDialog(true)}
+            >
+              {(translate('newYear') && translate('newYear') !== 'newYear') ? translate('newYear') : 'Nuevo Año'}
+            </Button>
+            <NewYearDialog
+              open={showYearDialog}
+              onOpenChange={setShowYearDialog}
+              selectedYear={selectedYear}
+              t={(k, fb) => {
+                const v = translate(k);
+                return v === k ? (fb ?? k) : v;
+              }}
+              onCreated={(target) => {
+                try {
+                  const years = LocalStorageManager.listYears();
+                  setAvailableYears(years);
+                  setSelectedYear(target);
+                  toast({ title: (translate('yearCreated') && translate('yearCreated') !== 'yearCreated') ? translate('yearCreated') : 'Año creado', description: String(target) });
+                } catch (e) {
+                  toast({ title: (translate('error') && translate('error') !== 'error') ? translate('error') : 'Error', description: (translate('couldNotCreateYear') && translate('couldNotCreateYear') !== 'couldNotCreateYear') ? translate('couldNotCreateYear') : 'No se pudo crear el año', variant: 'destructive' });
+                }
+              }}
+            />
           </div>
     </div>
   </div>

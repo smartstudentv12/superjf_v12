@@ -197,6 +197,21 @@ export class LocalStorageManager {
     throw new Error('Storage quota exceeded for key ' + baseKey);
   }
 
+  // Variant: prefer writing to sessionStorage first to save localStorage quota
+  private static setLargeItemPreferSession(baseKey: string, value: string) {
+    // Try chunked into sessionStorage first
+    this.removeLargeItem(baseKey);
+    const okSession = this.tryWriteChunked(sessionStorage, baseKey, value, this.CHUNK_SIZE / 2);
+    if (okSession) return;
+    // Fallback to localStorage
+    const okLocal = this.tryWriteChunked(localStorage, baseKey, value, this.CHUNK_SIZE);
+    if (okLocal) return;
+    // Final attempt: plain set (unlikely to help but for completeness)
+    try { localStorage.setItem(baseKey, value); return; } catch {}
+    this.removeLargeItem(baseKey);
+    throw new Error('Storage quota exceeded for key ' + baseKey + ' (preferSession)');
+  }
+
   private static getLargeItem(baseKey: string): string | null {
     // Prefer where it's marked
     const where = localStorage.getItem(baseKey + this.STORAGE_WHERE_SUFFIX);
@@ -835,7 +850,7 @@ export class LocalStorageManager {
     }
   }
 
-  static setAttendanceForYear(year: number, records: any[]) {
+  static setAttendanceForYear(year: number, records: any[], options?: { preferSession?: boolean }) {
     const key = this.keyWithYear(this.KEYS.ATTENDANCE, year);
     // Siempre almacenar en formato compacto por año para minimizar uso de cuota
     try {
@@ -871,8 +886,9 @@ export class LocalStorageManager {
         return it.c ? `${base}:${encodeURIComponent(it.c)}` : base;
       }).join(';');
       const compactV2 = { fmt: 'exceptions-v2', d: dStr, s: sStr, i: iStr } as any;
-      const value = JSON.stringify(compactV2);
-      this.setLargeItem(key, value);
+  const value = JSON.stringify(compactV2);
+  if (options?.preferSession) this.setLargeItemPreferSession(key, value);
+  else this.setLargeItem(key, value);
     } catch (e) {
       this.removeLargeItem(key);
       throw e;
@@ -892,10 +908,11 @@ export class LocalStorageManager {
     try { return JSON.parse(raw); } catch { return raw; }
   }
 
-  static setAttendanceCompactForYear(year: number, compact: any) {
+  static setAttendanceCompactForYear(year: number, compact: any, options?: { preferSession?: boolean }) {
     const key = this.keyWithYear(this.KEYS.ATTENDANCE, year);
     const value = typeof compact === 'string' ? compact : JSON.stringify(compact);
-    this.setLargeItem(key, value);
+    if (options?.preferSession) this.setLargeItemPreferSession(key, value);
+    else this.setLargeItem(key, value);
   }
 
   static clearAttendance() {

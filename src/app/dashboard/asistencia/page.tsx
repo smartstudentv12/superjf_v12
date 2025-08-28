@@ -454,7 +454,32 @@ export default function AttendancePage() {
       const studentIds = studentAssignments
         .filter((sa: any) => sa.sectionId === sectionId)
         .map((sa: any) => sa.studentId || sa.studentUsername);
-      const assigned = users.filter((u: any) => u.role === 'student' && (studentIds.includes(u.id) || studentIds.includes(u.username)));
+      let assigned = users.filter((u: any) => u.role === 'student' && (studentIds.includes(u.id) || studentIds.includes(u.username)));
+
+      // Fallback especial para Admin: si no hay asignaciones, reconstruir lista desde registros de asistencia
+      if (assigned.length === 0 && isAdmin) {
+        // Determinar courseId de la sección
+        const secObj = availableSections.find(s => String(s.id) === String(sectionId));
+        const courseIdForSection = secObj?.courseId || '';
+        const composite = courseIdForSection ? `${courseIdForSection}-${sectionId}` : '';
+        const idsFromAttendance = new Set<string>();
+        attendanceRecords.forEach(r => {
+          const byComposite = composite && r.course === composite;
+          const byRaw = r.rawSectionId ? String(r.rawSectionId) === String(sectionId) : false;
+          if (byComposite || byRaw) idsFromAttendance.add(String(r.studentUsername));
+        });
+        if (idsFromAttendance.size > 0) {
+          const byUsername = new Map<string, any>(users.map((u: any) => [String(u.username).toLowerCase(), u]));
+          const synthetic: any[] = [];
+          idsFromAttendance.forEach(un => {
+            const u = byUsername.get(String(un).toLowerCase());
+            if (u) synthetic.push(u);
+            else synthetic.push({ username: un, displayName: un, activeCourses: [], role: 'student' });
+          });
+          assigned = synthetic;
+        }
+      }
+
       setStudents(assigned.map((s: any) => ({
         username: s.username,
         displayName: s.displayName || s.name || s.username,
@@ -586,7 +611,9 @@ export default function AttendancePage() {
     // @ts-ignore
     window.addEventListener('studentAssignmentsChanged', onGlobalChange);
     // @ts-ignore
-    window.addEventListener('usersUpdated', onGlobalChange);
+  window.addEventListener('usersUpdated', onGlobalChange);
+  // Importación completa
+  window.addEventListener('dataImported', onGlobalChange);
     return () => {
       // @ts-ignore
       window.removeEventListener('yearsChanged', onGlobalChange);
@@ -599,7 +626,8 @@ export default function AttendancePage() {
       // @ts-ignore
       window.removeEventListener('studentAssignmentsChanged', onGlobalChange);
       // @ts-ignore
-      window.removeEventListener('usersUpdated', onGlobalChange);
+  window.removeEventListener('usersUpdated', onGlobalChange);
+  window.removeEventListener('dataImported', onGlobalChange);
     };
   }, [user, selectedYear]);
 

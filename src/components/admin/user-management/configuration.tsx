@@ -35,6 +35,7 @@ import { validateRut, cleanRut } from '@/lib/rut';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Progress } from '@/components/ui/progress';
 import { UserFormDialog } from './UserFormDialog';
+import NewYearDialog from './NewYearDialog';
 
 export default function Configuration() {
   const { toast } = useToast();
@@ -56,6 +57,60 @@ export default function Configuration() {
   };
 
   // Helpers: calcular resumen de asistencia
+  // — Calendario Admin: utilidades para obtener días hábiles por año
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const keyOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseYmdLocal = (ymd?: string) => {
+    if (!ymd) return null as any;
+    const [y, m, d] = String(ymd).split('-').map(Number);
+    return new Date(y, (m || 1) - 1, d || 1);
+  };
+  const inRangeLocal = (date: Date, range?: { start?: string; end?: string }) => {
+    if (!range?.start || !range?.end) return false;
+    const t = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const a = parseYmdLocal(range.start)?.getTime?.() || 0;
+    const b = parseYmdLocal(range.end)?.getTime?.() || 0;
+    const [min, max] = a <= b ? [a, b] : [b, a];
+    return t >= min && t <= max;
+  };
+  type CalendarYearConfig = { showWeekends?: boolean; summer?: { start?: string; end?: string }; winter?: { start?: string; end?: string }; holidays?: string[] };
+  const getCalendarConfigForYear = (year: number): CalendarYearConfig => {
+    try {
+      const raw = localStorage.getItem(`admin-calendar-${year}`);
+      if (!raw) return { showWeekends: true, summer: {}, winter: {}, holidays: [] };
+      let parsed: any = null;
+      try { parsed = JSON.parse(raw); } catch { parsed = raw; }
+      if (typeof parsed === 'string') {
+        try { parsed = JSON.parse(parsed); } catch { /* ignore */ }
+      }
+      const def = { showWeekends: true, summer: {}, winter: {}, holidays: [] };
+      return parsed && typeof parsed === 'object' ? { ...def, ...parsed } : def;
+    } catch {
+      return { showWeekends: true, summer: {}, winter: {}, holidays: [] };
+    }
+  };
+  const getWorkingDatesForYear = (year: number): string[] => {
+    const cfg = getCalendarConfigForYear(year);
+    const holidays = new Set((cfg.holidays || []).map(String));
+    const start = new Date(year, 0, 1);
+    const end = new Date(year, 11, 31);
+    const d = new Date(start);
+    const out: string[] = [];
+    while (d <= end) {
+      const dow = d.getDay();
+      const isWeekday = dow >= 1 && dow <= 5; // L-V
+      if (
+        isWeekday &&
+        !inRangeLocal(d, cfg.summer) &&
+        !inRangeLocal(d, cfg.winter) &&
+        !holidays.has(keyOf(d))
+      ) {
+        out.push(keyOf(d));
+      }
+      d.setDate(d.getDate() + 1);
+    }
+    return out;
+  };
   const inferYearFromRows = (rows: any[]): number | undefined => {
     for (const r of rows) {
       const v = (r['Fecha'] ?? r['fecha'] ?? r['Date'] ?? r['date']);
@@ -68,14 +123,29 @@ export default function Configuration() {
     return undefined;
   };
   const computeAttendanceSummary = (attendanceAll: any[], year: number) => {
-    const yearStr = String(year);
-    const ofYear = attendanceAll.filter(a => String(a?.date || '').startsWith(yearStr + '-'));
-    const daySet = new Set(ofYear.map(a => String(a.date).slice(0,10)));
-    const studentSet = new Set(ofYear.map(a => a.studentId));
-    const total = ofYear.length;
-    const present = ofYear.reduce((acc, a) => acc + (a.status === 'present' ? 1 : 0), 0);
+    // 1) Días laborales desde Calendario Admin
+    const workingDates = getWorkingDatesForYear(year);
+    const workingSet = new Set(workingDates);
+    // 2) Estudiantes del año (considerar asignados a curso y sección)
+    const students = LocalStorageManager.getStudentsForYear(year) || [];
+    const considered = students.filter((s: any) => s && s.courseId && s.sectionId);
+    const studentIds = considered.map((s: any) => s.id).filter(Boolean);
+    const studentSet = new Set<string>(studentIds.map(String));
+    // 3) Filtrar asistencia del año y contar presentes SOLO en días laborales definidos
+    const yearStr = String(year) + '-';
+    const ofYear = (attendanceAll || []).filter(a => String(a?.date || '').startsWith(yearStr));
+    let present = 0;
+    for (const a of ofYear) {
+      const dateStr = String(a?.date || '').slice(0, 10);
+      if (workingSet.has(dateStr) && studentSet.has(String(a?.studentId)) && a?.status === 'present') {
+        present += 1;
+      }
+    }
+    const days = workingDates.length;
+    const studentsCount = studentSet.size;
+    const total = days * studentsCount; // Capacidad teórica del año
     const percent = total ? Math.round((present / total) * 100) : 0;
-    return { days: daySet.size, studentsCount: studentSet.size, total, present, percent };
+    return { days, studentsCount, total, present, percent };
   };
   const [config, setConfig] = useState<SystemConfig>({
     allowMultipleTeachersPerSubject: false,
@@ -121,6 +191,12 @@ export default function Configuration() {
   const [showAttendanceProgress, setShowAttendanceProgress] = useState(false);
   const [attendanceProgress, setAttendanceProgress] = useState({ current: 0, total: 0, created: 0, errors: 0 });
 
+  // Diálogo para crear nuevo año (in-app, no ventana del navegador)
+  const [showNewYearDialog, setShowNewYearDialog] = useState(false);
+
+  // Tick para forzar rerender cuando cambie el calendario en otra pestaña/página
+  const [calendarTick, setCalendarTick] = useState(0);
+
   // Form state for creating new user
   const [createUserFormData, setCreateUserFormData] = useState({
     name: '',
@@ -145,12 +221,33 @@ export default function Configuration() {
   // Load configuration on component mount and when selectedYear changes
   useEffect(() => {
     loadConfiguration();
-  }, [selectedYear]);
+  }, [selectedYear, calendarTick]);
 
   // Persistir y propagar cambios de año
   useEffect(() => {
     try { localStorage.setItem('admin-selected-year', String(selectedYear)); } catch {}
     setAvailableYears(LocalStorageManager.listYears());
+  }, [selectedYear]);
+
+  // Escuchar cambios del calendario (evento propio y eventos de storage)
+  useEffect(() => {
+    const onCalendarUpdated = (e: any) => {
+      try {
+        const y = Number(e?.detail?.year);
+        if (!y || y === selectedYear) setCalendarTick((x) => x + 1);
+      } catch { setCalendarTick((x) => x + 1); }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key && e.key.startsWith('admin-calendar-')) {
+        setCalendarTick((x) => x + 1);
+      }
+    };
+    try { window.addEventListener('calendarUpdated', onCalendarUpdated as any); } catch {}
+    try { window.addEventListener('storage', onStorage); } catch {}
+    return () => {
+      try { window.removeEventListener('calendarUpdated', onCalendarUpdated as any); } catch {}
+      try { window.removeEventListener('storage', onStorage); } catch {}
+    };
   }, [selectedYear]);
 
   // ✅ NUEVO: Cargar scripts de corrección dinámica automáticamente
@@ -343,6 +440,49 @@ export default function Configuration() {
     }
   };
 
+  // Helper: calcular días hábiles disponibles según calendario admin
+  const computeAvailableDaysForYear = (year: number): number => {
+    try {
+      const raw = localStorage.getItem(`admin-calendar-${year}`);
+      let cfg: any = null;
+      try { cfg = raw ? JSON.parse(raw) : null; } catch { cfg = raw; }
+      if (typeof cfg === 'string') { try { cfg = JSON.parse(cfg); } catch { /* ignore */ } }
+      cfg = cfg && typeof cfg === 'object' ? cfg : { holidays: [], summer: {}, winter: {} };
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const keyOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const inRange = (date: Date, range?: { start?: string; end?: string }) => {
+        if (!range?.start || !range?.end) return false;
+        const t = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+        const parseLocal = (ymd: string) => {
+          const [y, m, d] = ymd.split('-').map(Number);
+          return new Date(y, (m || 1) - 1, d || 1);
+        };
+        const a = parseLocal(range.start).getTime();
+        const b = parseLocal(range.end).getTime();
+        const [min, max] = a <= b ? [a, b] : [b, a];
+        return t >= min && t <= max;
+      };
+      const start = new Date(year, 0, 1);
+      const end = new Date(year, 11, 31);
+      let count = 0;
+      const d = new Date(start);
+      while (d <= end) {
+        const dow = d.getDay();
+        const isWeekday = dow >= 1 && dow <= 5; // L-V
+        if (
+          isWeekday &&
+          !inRange(d, cfg.summer) &&
+          !inRange(d, cfg.winter) &&
+          !(Array.isArray(cfg.holidays) && cfg.holidays.includes(keyOf(d)))
+        ) {
+          count++;
+        }
+        d.setDate(d.getDate() + 1);
+      }
+      return count;
+    } catch { return 0; }
+  };
+
   const getSystemStatistics = () => {
     try {
       const students = LocalStorageManager.getStudentsForYear(selectedYear);
@@ -377,7 +517,7 @@ export default function Configuration() {
         }
       })();
 
-      // Asistencia (global, filtrada por año)
+  // Asistencia (global, filtrada por año)
       let attendanceAll = LocalStorageManager.getAttendanceForYear(selectedYear);
       let attSummary = computeAttendanceSummary(attendanceAll, selectedYear);
       if (!attSummary.total) {
@@ -407,6 +547,12 @@ export default function Configuration() {
         }
       } catch {}
 
+      // Porcentaje anual ajustado por calendario: capacidad = días hábiles x estudiantes asignados
+      const availableDays = computeAvailableDaysForYear(selectedYear);
+      const assignedStudentsCount = students.filter((s: any) => s.courseId && s.sectionId).length;
+      const capacity = availableDays * assignedStudentsCount;
+      const calendarAwarePercent = capacity > 0 ? Math.round((attSummary.present / capacity) * 100) : 0;
+
       return {
         totalUsers: students.length + teachers.length + administrators.length,
         students: students.length,
@@ -420,7 +566,7 @@ export default function Configuration() {
         teacherAssignments: (LocalStorageManager.getTeacherAssignmentsForYear(selectedYear) || []).length,
         assignedStudents: students.filter((s: any) => s.courseId && s.sectionId).length,
         assignedTeachers: teachers.filter((t: any) => t.assignedSections && t.assignedSections.length > 0).length,
-        attendancePercent: attSummary.percent,
+        attendancePercent: calendarAwarePercent,
         attendancePresent: attSummary.present,
         attendanceTotal: attSummary.total,
       };
@@ -652,13 +798,49 @@ export default function Configuration() {
   // ✅ NUEVO: asistencia por año y resúmenes por año
   const attendancePerYear: Record<string, any> = {};
   const attendanceSummaryPerYear: Record<string, any> = {};
+  // Capacidad por año (días hábiles x estudiantes asignados)
+  const attendanceCapacityPerYear: Record<string, number> = {};
   years.forEach(y => {
     try {
       // Exportar en formato compacto tal como está guardado para evitar expandir a millones de filas
       const compact = LocalStorageManager.getAttendanceCompactForYear(y);
       if (compact) attendancePerYear[y] = compact; else attendancePerYear[y] = [];
     } catch { attendancePerYear[y] = []; }
-    try { const s = LocalStorageManager.getAttendanceSummary(y); if (s) attendanceSummaryPerYear[y] = s; } catch {}
+    try {
+      // Calcular capacidad para este año
+      const cfgRaw = localStorage.getItem(`admin-calendar-${y}`);
+      let cfg: any = null; try { cfg = cfgRaw ? JSON.parse(cfgRaw) : null; } catch { cfg = cfgRaw; }
+      if (typeof cfg === 'string') { try { cfg = JSON.parse(cfg); } catch {/* ignore */} }
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const keyOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const inRange = (date: Date, range?: { start?: string; end?: string }) => {
+        if (!range?.start || !range?.end) return false;
+        const t = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+        const parseLocal = (ymd: string) => { const [yy, mm, dd] = ymd.split('-').map(Number); return new Date(yy, (mm||1)-1, dd||1); };
+        const a = parseLocal(range.start).getTime();
+        const b = parseLocal(range.end).getTime();
+        const [min, max] = a <= b ? [a, b] : [b, a];
+        return t >= min && t <= max;
+      };
+      const start = new Date(Number(y), 0, 1);
+      const end = new Date(Number(y), 11, 31);
+      let availableDays = 0; const d = new Date(start);
+      const holidays: string[] = Array.isArray(cfg?.holidays) ? cfg.holidays : [];
+      while (d <= end) {
+        const dow = d.getDay(); const isWeekday = dow >= 1 && dow <= 5;
+        if (isWeekday && !inRange(d, cfg?.summer) && !inRange(d, cfg?.winter) && !holidays.includes(keyOf(d))) {
+          availableDays++;
+        }
+        d.setDate(d.getDate() + 1);
+      }
+      const students = LocalStorageManager.getStudentsForYear(Number(y)) || [];
+      const assignedStudentsCount = students.filter((s: any) => s.courseId && s.sectionId).length;
+      const capacity = availableDays * assignedStudentsCount;
+      if (capacity > 0) attendanceCapacityPerYear[String(y)] = capacity;
+
+      const s = LocalStorageManager.getAttendanceSummary(Number(y));
+      if (s) attendanceSummaryPerYear[y] = { ...s, capacity };
+    } catch {}
   });
 
   const data = {
@@ -696,6 +878,8 @@ export default function Configuration() {
   // el formato de exportación avanzada bajo "smart-student-semesters" si el importador lo usa.
   semesters,
   'smart-student-semesters': semesters,
+  // ✅ NUEVO: capacidad anual de asistencia por año (días hábiles x estudiantes asignados)
+  attendanceCapacityPerYear,
         // ✅ NUEVO: Comunicaciones creadas por profesores dirigidas a estudiantes/curso-sección
         communications: collectTeacherCommunications(),
         // ✅ NUEVO: Presentaciones compartidas por profesor (solo shared, por usuario)
@@ -718,7 +902,8 @@ export default function Configuration() {
           includeTests: true,
           includeGrades: false,
           includeCommunications: true,
-          includeSlidesByUser: true
+          includeSlidesByUser: true,
+          calendarAwareAttendance: true
         },
         exportDate: new Date().toISOString(),
   version: '2.5' // Actualizado: incluye asistencia por año, resúmenes y calificaciones de pruebas
@@ -819,20 +1004,24 @@ export default function Configuration() {
             if (Array.isArray(payload.teacherAssignments)) LocalStorageManager.setTeacherAssignmentsForYear(y, payload.teacherAssignments);
             if (Array.isArray(payload.studentAssignments)) LocalStorageManager.setStudentAssignmentsForYear(y, payload.studentAssignments);
           });
+          // Notificar cambios de asignaciones por año importado
+          try { window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'import-per-year' } })); } catch {}
+          try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'import-per-year' } })); } catch {}
         } catch (e) {
           console.warn('No se pudo restaurar perYear:', e);
         }
       }
 
       // 3c) Asistencia por año y resúmenes
-      if (importedData.attendancePerYear && typeof importedData.attendancePerYear === 'object') {
+  if (importedData.attendancePerYear && typeof importedData.attendancePerYear === 'object') {
         try {
           Object.entries(importedData.attendancePerYear as Record<string, any>).forEach(([yearStr, rowsOrCompact]) => {
             const y = Number(yearStr);
             if (!Number.isFinite(y)) return;
             // Si viene compacto, guardarlo directo; si viene expandido (array), comprimir con setAttendanceForYear
-            if (Array.isArray(rowsOrCompact)) LocalStorageManager.setAttendanceForYear(y, rowsOrCompact);
-            else LocalStorageManager.setAttendanceCompactForYear(y, rowsOrCompact);
+    const preferSession = true; // Siempre preferir sessionStorage para evitar límite de cuota en años masivos
+    if (Array.isArray(rowsOrCompact)) LocalStorageManager.setAttendanceForYear(y, rowsOrCompact, { preferSession });
+    else LocalStorageManager.setAttendanceCompactForYear(y, rowsOrCompact, { preferSession });
           });
         } catch (e) {
           console.warn('No se pudo restaurar asistencia por año:', e);
@@ -850,10 +1039,81 @@ export default function Configuration() {
         }
       }
 
+      // 3c-2) Capacidad anual por año (opcional). Se almacena aparte y se puede recalcular desde calendarConfigs.
+      if (importedData.attendanceCapacityPerYear && typeof importedData.attendanceCapacityPerYear === 'object') {
+        try {
+          // Guardar el mapa completo para referencia; la UI prioriza el recálculo en vivo.
+          localStorage.setItem('smart-student-attendance-capacity', JSON.stringify(importedData.attendanceCapacityPerYear));
+        } catch (e) {
+          console.warn('No se pudo almacenar attendanceCapacityPerYear:', e);
+        }
+      }
+
       // Config
       if (importedData.config) {
         LocalStorageManager.setConfig(importedData.config);
         setConfig({ ...config, ...importedData.config });
+      }
+
+      // 3d) Reconstrucción de asignaciones de estudiantes por año desde asistencia si faltan
+      try {
+        const attYears: number[] = [];
+        if (importedData.attendancePerYear && typeof importedData.attendancePerYear === 'object') {
+          for (const y of Object.keys(importedData.attendancePerYear)) {
+            const n = Number(y); if (Number.isFinite(n)) attYears.push(n);
+          }
+        }
+        // Incluir el año seleccionado si se importó asistencia global
+        if (Array.isArray(importedData.attendance) && importedData.attendance.length > 0) {
+          if (!attYears.includes(selectedYear)) attYears.push(selectedYear);
+        }
+        for (const y of attYears) {
+          try {
+            const existing = LocalStorageManager.getStudentAssignmentsForYear(y) || [];
+            if (existing.length > 0) continue;
+            // Intentar leer asistencia en formato compacto para extraer [studentId, courseId, sectionId]
+            const compact = LocalStorageManager.getAttendanceCompactForYear(y);
+            const triples = new Set<string>(); // key: studentId|courseId|sectionId
+            if (compact && compact.fmt === 'exceptions-v2' && typeof compact.s === 'string') {
+              const rows = String(compact.s).split('|');
+              for (const row of rows) {
+                if (!row) continue;
+                const [sid, cid, secid] = row.split(',');
+                if (sid && secid) triples.add(`${sid}|${cid || ''}|${secid}`);
+              }
+            } else {
+              // Fallback: expandido (puede ser pesado, pero es último recurso)
+              const expanded = LocalStorageManager.getAttendanceForYear(y) || [];
+              for (const r of expanded) {
+                const sid = String(r.studentId || '');
+                const cid = String(r.courseId || '');
+                const secid = String(r.sectionId || '');
+                if (sid && secid) triples.add(`${sid}|${cid}|${secid}`);
+              }
+            }
+            if (triples.size > 0) {
+              const nowIso = new Date().toISOString();
+              const rebuilt = Array.from(triples).map((k) => {
+                const [sid, cid, secid] = k.split('|');
+                return {
+                  id: `sa-${sid}-${secid}`,
+                  studentId: sid,
+                  courseId: cid,
+                  sectionId: secid,
+                  isActive: true,
+                  assignedAt: nowIso,
+                  source: 'rebuild-from-attendance'
+                };
+              });
+              LocalStorageManager.setStudentAssignmentsForYear(y, rebuilt);
+              try { window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'rebuild-from-attendance', year: y } })); } catch {}
+            }
+          } catch (e) {
+            console.warn('Reconstrucción de studentAssignments falló para año', y, e);
+          }
+        }
+      } catch (e) {
+        console.warn('No se pudo ejecutar reconstrucción de asignaciones desde asistencia:', e);
       }
 
       // Calendario admin
@@ -896,11 +1156,13 @@ export default function Configuration() {
       }
       if (Array.isArray(importedData.teacherAssignments) && importedData.teacherAssignments.length > 0) {
         LocalStorageManager.setTeacherAssignmentsForYear(selectedYear, importedData.teacherAssignments);
+        try { window.dispatchEvent(new CustomEvent('teacherAssignmentsChanged', { detail: { action: 'import', year: selectedYear } })); } catch {}
       }
 
       // Asignaciones de estudiantes
       if (Array.isArray(importedData.studentAssignments) && importedData.studentAssignments.length > 0) {
         LocalStorageManager.setStudentAssignmentsForYear(selectedYear, importedData.studentAssignments);
+        try { window.dispatchEvent(new CustomEvent('studentAssignmentsChanged', { detail: { action: 'import', year: selectedYear } })); } catch {}
       }
 
       // Colecciones adicionales
@@ -920,6 +1182,7 @@ export default function Configuration() {
   try { window.dispatchEvent(new CustomEvent('taskNotificationsUpdated', { detail: { action: 'import' } })); } catch {}
   try { window.dispatchEvent(new CustomEvent('commentsUpdated', { detail: { action: 'import' } })); } catch {}
   try { window.dispatchEvent(new CustomEvent('studentCommunicationsUpdated', { detail: { action: 'import' } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('dataImported', { detail: { when: Date.now() } })); } catch {}
 
       // ✅ NUEVO: Comunicaciones de profesores a estudiantes/curso-sección
       if (Array.isArray(importedData.communications)) {
@@ -1916,18 +2179,16 @@ export default function Configuration() {
             try {
               const yearFromData = inferYearFromRows(rows) || selectedYear;
               const ofYear = attendance.filter(a => String(a?.date || '').startsWith(String(yearFromData) + '-'));
-              const daySet = new Set(ofYear.map(a => String(a.date).slice(0,10)));
-              const studentSet = new Set(ofYear.map(a => a.studentId));
-              const total = ofYear.length;
-              const present = ofYear.reduce((acc, a) => acc + (a.status === 'present' ? 1 : 0), 0);
-              LocalStorageManager.setAttendanceSummary(yearFromData, { days: daySet.size, students: studentSet.size, total, present });
+              const { days, studentsCount, total, present } = computeAttendanceSummary(ofYear, yearFromData);
+              LocalStorageManager.setAttendanceSummary(yearFromData, { days, students: studentsCount, total, present });
             } catch {}
           }
           try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { created: resultCreated } })); } catch {}
-          // Calcular estadísticas de asistencia
+          // Calcular y persistir resumen de asistencia basado en Calendario
           const yearFromData = inferYearFromRows(rows) || selectedYear;
           const ofYear = LocalStorageManager.getAttendanceForYear(yearFromData);
           let { days, studentsCount, percent, total, present } = computeAttendanceSummary(ofYear, yearFromData);
+          try { LocalStorageManager.setAttendanceSummary(yearFromData, { days, students: studentsCount, total, present }); } catch {}
           if (!total) {
             const sum = LocalStorageManager.getAttendanceSummary(yearFromData);
             if (sum) {
@@ -1962,18 +2223,16 @@ export default function Configuration() {
           try {
             const yearFromData = inferYearFromRows(rows) || selectedYear;
             const ofYear = attendance.filter(a => String(a?.date || '').startsWith(String(yearFromData) + '-'));
-            const daySet = new Set(ofYear.map(a => String(a.date).slice(0,10)));
-            const studentSet = new Set(ofYear.map(a => a.studentId));
-            const total = ofYear.length;
-            const present = ofYear.reduce((acc, a) => acc + (a.status === 'present' ? 1 : 0), 0);
-            LocalStorageManager.setAttendanceSummary(yearFromData, { days: daySet.size, students: studentSet.size, total, present });
+            const { days, studentsCount, total, present } = computeAttendanceSummary(ofYear, yearFromData);
+            LocalStorageManager.setAttendanceSummary(yearFromData, { days, students: studentsCount, total, present });
           } catch {}
         }
-        try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { created } })); } catch {}
-  // Calcular estadísticas de asistencia
+    try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { created } })); } catch {}
+  // Calcular y persistir resumen de asistencia basado en Calendario
   const yearFromData = inferYearFromRows(rows) || selectedYear;
   const ofYear = LocalStorageManager.getAttendanceForYear(yearFromData);
   let { days, studentsCount, percent, total, present } = computeAttendanceSummary(ofYear, yearFromData);
+  try { LocalStorageManager.setAttendanceSummary(yearFromData, { days, students: studentsCount, total, present }); } catch {}
   if (!total) {
     const sum = LocalStorageManager.getAttendanceSummary(yearFromData);
     if (sum) {
@@ -3303,17 +3562,9 @@ export default function Configuration() {
           <Button
             variant="outline"
             className="border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-600 dark:text-amber-300 dark:hover:bg-amber-900/40"
-            onClick={() => {
-              const input = prompt('Nuevo año (YYYY):', String(new Date().getFullYear()));
-              const target = Number(input);
-              if (!Number.isFinite(target) || String(target).length !== 4) return;
-              const clone = confirm('¿Copiar cursos/secciones/asignaturas desde el año actual?');
-              LocalStorageManager.bootstrapYear(target, clone ? selectedYear : undefined);
-              setAvailableYears(LocalStorageManager.listYears());
-              setSelectedYear(target);
-            }}
+            onClick={() => setShowNewYearDialog(true)}
           >
-            Nuevo Año
+            {t('newYear','Nuevo Año')}
           </Button>
         </div>
       </div>
@@ -3582,24 +3833,7 @@ export default function Configuration() {
               </Button>
             </div>
 
-            {/* Ventana de progreso: Carga masiva Asistencia */}
-            <Dialog open={showAttendanceProgress}>
-              <DialogContent className="sm:max-w-md">
-                <DialogHeader>
-                  <DialogTitle>{t('attendanceImportProgressTitle','Importando asistencia')}</DialogTitle>
-                </DialogHeader>
-                <div className="space-y-3">
-                  <div className="text-sm text-muted-foreground">
-                    {attendanceProgress.current}/{attendanceProgress.total} filas
-                  </div>
-                  <Progress value={attendanceProgress.total ? Math.round((attendanceProgress.current/attendanceProgress.total)*100) : 0} />
-                  <div className="text-xs text-muted-foreground flex justify-between">
-                    <span>{t('created','Creados')}: {attendanceProgress.created}</span>
-                    <span>{t('errors','Errores')}: {attendanceProgress.errors}</span>
-                  </div>
-                </div>
-              </DialogContent>
-            </Dialog>
+            {/* (Eliminado: diálogo duplicado de progreso de asistencia) */}
 
             {/* Import Data */}
             <div className="p-4 border border-green-200 rounded-lg">
@@ -4046,6 +4280,23 @@ export default function Configuration() {
         </DialogContent>
       </Dialog>
 
+      {/* Diálogo: Crear Nuevo Año (reutilizable) */}
+      <NewYearDialog
+        open={showNewYearDialog}
+        onOpenChange={setShowNewYearDialog}
+        selectedYear={selectedYear}
+        t={t}
+        onCreated={(targetYear) => {
+          try {
+            setAvailableYears(LocalStorageManager.listYears());
+            setSelectedYear(targetYear);
+            toast({ title: t('yearCreated','Año creado'), description: String(targetYear) });
+          } catch (e) {
+            toast({ title: t('error','Error'), description: t('couldNotCreateYear','No se pudo crear el año'), variant: 'destructive' });
+          }
+        }}
+      />
+
   {/* Secciones: Carga masiva (Tareas/Evaluaciones + Asistencia) en la misma fila */}
   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
   <Card className="h-full">
@@ -4102,7 +4353,8 @@ export default function Configuration() {
                   <Progress value={attendanceProgress.total ? Math.round((attendanceProgress.current/attendanceProgress.total)*100) : 0} />
                   <div className="flex justify-end">
                     <Button
-                      variant="ghost"
+                      variant="outline"
+                      className="border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200"
                       onClick={() => {
                         try {
                           attendanceWorkerRef.current?.terminate?.();
