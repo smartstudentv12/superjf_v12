@@ -1582,7 +1582,7 @@
 
     "configDownloadTemplateShort": "Descargar",
     "configUploadAttendanceShort": "Subir Excel",
-    "configDownloadStudentsTemplate": "Descargar estudiantes"
+    "configDownloadStudentsTemplate": "Descargar Estudiantes"
     , "configAttendanceTitle": "Asistencia %",
     "configAttendanceRecords": "presentes / total"
 }

@@ -28,8 +28,8 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { LocalStorageManager, UsernameGenerator, EducationCodeGenerator, EducationAutomation } from '@/lib/education-utils';
-import { getGradingConfig } from '@/lib/grading';
-import { getAllAvailableSubjects, SubjectColor } from '@/lib/subjects-colors';
+import { getGradingConfig, toPercentFromConfigured } from '@/lib/grading';
+import { getAllAvailableSubjects, getSubjectsForLevel, SubjectColor } from '@/lib/subjects-colors';
 import { SystemConfig } from '@/types/education';
 import { validateRut, cleanRut } from '@/lib/rut';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -147,6 +147,204 @@ export default function Configuration() {
     const percent = total ? Math.round((present / total) * 100) : 0;
     return { days, studentsCount, total, present, percent };
   };
+
+  // === Nueva: Exportar Asignaciones de Estudiantes (por curso/sección/asignatura/profesor) ===
+  const exportStudentAssignmentsExcel = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const year = selectedYear;
+      const students = LocalStorageManager.getStudentsForYear(year) || [];
+      const teachers = LocalStorageManager.getTeachersForYear(year) || [];
+      const courses = LocalStorageManager.getCoursesForYear(year) || [];
+      const sections = LocalStorageManager.getSectionsForYear(year) || [];
+      const teacherAssignments = LocalStorageManager.getTeacherAssignmentsForYear(year) || [];
+
+  const teacherById = new Map<string, any>(teachers.map((t: any) => [String(t.id), t] as const));
+      const studentsBySection = new Map<string, any[]>();
+      students.forEach((st: any) => {
+        const secId = st.sectionId; if (!secId) return;
+        const arr = studentsBySection.get(secId) || [];
+        arr.push(st); studentsBySection.set(secId, arr);
+      });
+
+      const rows: any[] = [];
+      for (const course of courses) {
+        const courseSections = sections.filter((s: any) => s.courseId === course.id);
+        const courseSubjects = getSubjectsForLevel(course.level).map(s => ({ ...s }));
+        for (const sec of courseSections) {
+          const studs = studentsBySection.get(sec.id) || [];
+          if (!studs.length) continue;
+          for (const subj of courseSubjects) {
+            const assign = teacherAssignments.find((a: any) => a.sectionId === sec.id && a.subjectName === subj.name);
+            const teacher: any = assign ? teacherById.get(String(assign.teacherId)) : undefined;
+            for (const st of studs) {
+              rows.push({
+                'Nombre': st.name,
+                'RUT': st.rut || '',
+                'Curso': course.name,
+                'Sección': sec.name,
+                'Asignatura': subj.name,
+                'Profesor': teacher?.name || ''
+              });
+            }
+          }
+        }
+      }
+
+      const wb = XLSX.utils.book_new();
+      const headers = ['Nombre','RUT','Curso','Sección','Asignatura','Profesor'];
+      const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
+      ws['!cols'] = headers.map(h => ({ wch: Math.max(h.length, 12) }));
+      XLSX.utils.book_append_sheet(wb, ws, 'Asignaciones');
+      XLSX.writeFile(wb, `asignaciones_${year}.xlsx`);
+      toast({ title: translate('success') || 'Éxito', description: translate('fileDownloaded') || 'Archivo descargado' });
+    } catch (e) {
+      console.error('Export assignments error', e);
+      toast({ title: translate('error') || 'Error', description: translate('couldNotExportFile') || 'No se pudo exportar el archivo', variant: 'destructive' });
+    }
+  };
+
+  // === Nueva: Descargar Plantilla de Calificaciones ===
+  const downloadGradesTemplate = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const headers = ['Nombre','RUT','Curso','Sección','Asignatura','Profesor','Fecha','Tipo','Nota'];
+      const exampleRows = [
+        { 'Nombre': 'Juan Pérez', 'RUT': '12.345.678-9', 'Curso': '4to Básico', 'Sección': 'A', 'Asignatura': 'Matemáticas', 'Profesor': 'Carlos Soto', 'Fecha': '2025-05-10', 'Tipo': 'tarea', 'Nota': '6.1' },
+        { 'Nombre': 'Ana Díaz', 'RUT': '13.111.222-3', 'Curso': '4to Básico', 'Sección': 'A', 'Asignatura': 'Lenguaje y Comunicación', 'Profesor': 'María López', 'Fecha': '2025-05-11', 'Tipo': 'evaluacion', 'Nota': '78%' },
+        { 'Nombre': 'Juan Pérez', 'RUT': '12.345.678-9', 'Curso': '4to Básico', 'Sección': 'A', 'Asignatura': 'Historia, Geografía y Ciencias Sociales', 'Profesor': 'Carlos Soto', 'Fecha': '2025-05-15', 'Tipo': 'prueba', 'Nota': '8/10' }
+      ];
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(exampleRows, { header: headers });
+      ws['!cols'] = headers.map(h => ({ wch: Math.max(h.length, 14) }));
+      XLSX.utils.book_append_sheet(wb, ws, 'Plantilla');
+      XLSX.writeFile(wb, 'plantilla_calificaciones.xlsx');
+      toast({ title: translate('success') || 'Éxito', description: translate('fileDownloaded') || 'Archivo descargado' });
+    } catch (e) {
+      console.error('Template export error', e);
+      toast({ title: translate('error') || 'Error', description: translate('couldNotExportFile') || 'No se pudo exportar el archivo', variant: 'destructive' });
+    }
+  };
+
+  // === Nueva: Importar Calificaciones desde Excel a smart-student-test-grades ===
+  const handleBulkGradesUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const XLSX = await import('xlsx');
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data, { type: 'array' });
+      const sheetName = workbook.SheetNames[0];
+      const rows: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '' });
+
+      // Helpers
+      const normalize = (s: string) => String(s || '')
+        .toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[º°]/g, '').replace(/(\d+)\s*(ro|do|to)/g, '$1')
+        .replace(/\s+/g, ' ').trim();
+      const get = (obj: any, aliases: string[]) => {
+        const key = Object.keys(obj).find(k => aliases.includes(String(k).trim().toLowerCase()));
+        return key ? String(obj[key]).trim() : '';
+      };
+
+      const year = selectedYear;
+      const courses = LocalStorageManager.getCoursesForYear(year) || [];
+      const sections = LocalStorageManager.getSectionsForYear(year) || [];
+      const subjects = LocalStorageManager.getSubjectsForYear(year) || [];
+      const students = LocalStorageManager.getStudentsForYear(year) || [];
+      const users = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
+
+  const courseByName = new Map<string, any>(courses.map((c: any) => [normalize(c.name), c] as const));
+  const sectionsByCourse = new Map<string, any[]>(courses.map((c: any) => [String(c.id), sections.filter((s: any) => s.courseId === c.id)]));
+  const subjectByName = new Map<string, any>(subjects.map((s: any) => [normalize(s.name), s] as const));
+
+  const studentByRut = new Map<string, any>(students.map((s: any) => [String(s.rut || '').replace(/\./g, '').toLowerCase(), s] as const));
+  const studentByName = new Map<string, any>(students.map((s: any) => [normalize(s.name), s] as const));
+
+  const existing: any[] = LocalStorageManager.getTestGradesForYear(year) || [];
+      const newGrades: any[] = [];
+      let created = 0; const errors: string[] = [];
+
+      rows.forEach((row, idx) => {
+        try {
+          const i = idx + 2; // 1 = encabezado
+          const nombre = get(row, ['nombre','name']);
+          const rutRaw = get(row, ['rut']);
+          const curso = get(row, ['curso','course']);
+          const seccion = get(row, ['seccion','sección','section']);
+          const asignatura = get(row, ['asignatura','materia','subject']);
+          const profesor = get(row, ['profesor','teacher']);
+          const fecha = get(row, ['fecha','date']);
+          const tipo = get(row, ['tipo','type']);
+          const notaRaw = get(row, ['nota','grade','score']);
+
+          if (!nombre && !rutRaw) { errors.push(`Fila ${i}: Falta Nombre o RUT`); return; }
+          if (!curso || !asignatura || !notaRaw) { errors.push(`Fila ${i}: Falta Curso/Asignatura/Nota`); return; }
+
+          const course: any = courseByName.get(normalize(curso));
+          if (!course) { errors.push(`Fila ${i}: Curso no encontrado: ${curso}`); return; }
+          const secs: any[] = sectionsByCourse.get(String(course.id)) || [];
+          const section: any = seccion ? secs.find((s: any) => normalize(s.name) === normalize(seccion)) : null;
+          const subject: any = subjectByName.get(normalize(asignatura));
+          const student: any = rutRaw
+            ? studentByRut.get(String(rutRaw).replace(/\./g, '').toLowerCase())
+            : studentByName.get(normalize(nombre));
+          if (!student) { errors.push(`Fila ${i}: Estudiante no encontrado (${nombre || rutRaw})`); return; }
+
+          // Parse nota en cualquier escala soportada y normalizar a %
+          let pct: number | null = null;
+          const mFrac = notaRaw.match?.(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+          const mPct = notaRaw.match?.(/(\d+(?:\.\d+)?)\s*%/);
+          if (mFrac) {
+            const num = parseFloat(mFrac[1]); const den = parseFloat(mFrac[2]);
+            pct = den > 0 ? (num / den) * 100 : null;
+          } else if (mPct) {
+            pct = parseFloat(mPct[1]);
+          } else {
+            const raw = Number((notaRaw as string).replace?.(',', '.') || notaRaw);
+            if (isFinite(raw)) pct = toPercentFromConfigured(raw) ?? null;
+          }
+          if (pct == null || !isFinite(pct)) { errors.push(`Fila ${i}: Nota inválida: ${notaRaw}`); return; }
+          pct = Math.max(0, Math.min(100, Math.round(pct * 100) / 100));
+
+          const testId = `import-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          const gradedAt = (() => { const d = new Date(fecha || Date.now()); return isFinite(d.getTime()) ? d.getTime() : Date.now(); })();
+          const rec: any = {
+            id: `${testId}-${student.id}`,
+            testId,
+            studentId: String(student.id),
+            studentName: student.displayName || student.name || student.username,
+            score: pct,
+            courseId: String(course.id),
+            sectionId: section ? String(section.id) : (student.sectionId || null),
+            subjectId: subject?.id || subject?.name || asignatura,
+            title: tipo ? `${tipo} ${asignatura}` : asignatura,
+            gradedAt
+          };
+          // Si ya existe testId-studentId igual, reemplazar; si no, agregar
+          const idxExist = existing.findIndex((g: any) => g.id === rec.id);
+          if (idxExist >= 0) existing[idxExist] = rec; else newGrades.push(rec);
+          created++;
+        } catch (e) {
+          errors.push(`Fila ${idx + 2}: Error inesperado`);
+        }
+      });
+
+  const next = [...existing, ...newGrades];
+  LocalStorageManager.setTestGradesForYear(year, next, { preferSession: true });
+  try { const key = LocalStorageManager.keyForTestGrades(year); window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(next) })); } catch {}
+      try { window.dispatchEvent(new CustomEvent('taskNotificationsUpdated')); } catch {}
+
+      toast({ title: 'Importación completa', description: `Notas creadas: ${created}. Errores: ${errors.length}`, variant: errors.length ? 'destructive' : 'default' });
+      if (errors.length) console.warn('[GRADES IMPORT] Detalles:', errors);
+    } catch (e) {
+      console.error('Error al importar calificaciones:', e);
+      toast({ title: 'Error al importar', description: 'Revisa la plantilla y los datos ingresados', variant: 'destructive' });
+    } finally {
+      try { event.target.value = ''; } catch {}
+    }
+  };
   const [config, setConfig] = useState<SystemConfig>({
     allowMultipleTeachersPerSubject: false,
   maxStudentsPerSection: 45,
@@ -169,6 +367,9 @@ export default function Configuration() {
   const [attendanceComplete, setAttendanceComplete] = useState<{ yearLabel: string; days: number; students: number; percent: number; total: number; present: number }>({ yearLabel: '', days: 0, students: 0, percent: 0, total: 0, present: 0 });
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showCreateUserDialog, setShowCreateUserDialog] = useState(false);
+  // Confirmaciones (modales) para borrado en Carga Masiva
+  const [showConfirmDeleteActivities, setShowConfirmDeleteActivities] = useState(false);
+  const [showConfirmDeleteAttendance, setShowConfirmDeleteAttendance] = useState(false);
   // Nuevo: confirmación de importación dentro del proyecto (no Chrome)
   const [showImportConfirmDialog, setShowImportConfirmDialog] = useState(false);
   const [pendingImportData, setPendingImportData] = useState<any | null>(null);
@@ -800,6 +1001,8 @@ export default function Configuration() {
   const attendanceSummaryPerYear: Record<string, any> = {};
   // Capacidad por año (días hábiles x estudiantes asignados)
   const attendanceCapacityPerYear: Record<string, number> = {};
+  // ✅ NUEVO: calificaciones de pruebas por año
+  const testGradesPerYear: Record<string, any[]> = {};
   years.forEach(y => {
     try {
       // Exportar en formato compacto tal como está guardado para evitar expandir a millones de filas
@@ -841,6 +1044,10 @@ export default function Configuration() {
       const s = LocalStorageManager.getAttendanceSummary(Number(y));
       if (s) attendanceSummaryPerYear[y] = { ...s, capacity };
     } catch {}
+    try {
+      const tg = LocalStorageManager.getTestGradesForYear(Number(y));
+      testGradesPerYear[String(y)] = Array.isArray(tg) ? tg : [];
+    } catch { testGradesPerYear[String(y)] = []; }
   });
 
   const data = {
@@ -870,7 +1077,9 @@ export default function Configuration() {
   attendance: LocalStorageManager.getAttendanceForYear(selectedYear),
   // ✅ NUEVO: resultados de evaluaciones y calificaciones de pruebas
   evaluationResults: safeGet<any[]>('smart-student-evaluation-results', []),
-  testGrades: safeGet<any[]>('smart-student-test-grades', []),
+  // Calificaciones (compatibilidad: año seleccionado) y por año
+  testGrades: (function(){ try { return LocalStorageManager.getTestGradesForYear(selectedYear) || []; } catch { return []; } })(),
+  testGradesPerYear,
   // ✅ NUEVO: Incluir configuraciones del calendario admin por año
         calendarConfigs,
   // ✅ NUEVO: Incluir semestres académicos (1er y 2º)
@@ -900,7 +1109,7 @@ export default function Configuration() {
           calendarYears,
           calendarConfigsCount: calendarYears.length,
           includeTests: true,
-          includeGrades: false,
+          includeGrades: true,
           includeCommunications: true,
           includeSlidesByUser: true,
           calendarAwareAttendance: true
@@ -1172,7 +1381,35 @@ export default function Configuration() {
       if (importedData.evaluations) localStorage.setItem('smart-student-evaluations', JSON.stringify(importedData.evaluations));
   if (Array.isArray(importedData.attendance) && importedData.attendance.length > 0) LocalStorageManager.setAttendance(importedData.attendance);
   if (importedData.evaluationResults) localStorage.setItem('smart-student-evaluation-results', JSON.stringify(importedData.evaluationResults));
-  if (importedData.testGrades) localStorage.setItem('smart-student-test-grades', JSON.stringify(importedData.testGrades));
+  // ✅ Importar calificaciones de pruebas por año
+  (function(){
+    const preferSession = true;
+    const { LocalStorageManager } = require('@/lib/education-utils');
+    try {
+      if (importedData.testGradesPerYear && typeof importedData.testGradesPerYear === 'object') {
+        Object.entries(importedData.testGradesPerYear as Record<string, any[]>).forEach(([yearStr, arr]) => {
+          const y = Number(yearStr);
+          if (!Number.isFinite(y)) return;
+          try { LocalStorageManager.setTestGradesForYear(y, Array.isArray(arr) ? arr : [], { preferSession }); } catch {}
+          try {
+            const key = LocalStorageManager.keyForTestGrades(y);
+            window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(arr || []) }));
+          } catch {}
+        });
+        return; // Finalizado vía per-year
+      }
+      // Compatibilidad: si viene testGrades plano, asignarlo al año seleccionado
+      if (Array.isArray(importedData.testGrades)) {
+        try { LocalStorageManager.setTestGradesForYear(selectedYear, importedData.testGrades, { preferSession }); } catch {}
+        try {
+          const key = LocalStorageManager.keyForTestGrades(selectedYear);
+          window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(importedData.testGrades) }));
+        } catch {}
+      }
+    } catch (e) {
+      console.warn('No se pudieron importar calificaciones de pruebas:', e);
+    }
+  })();
 
   // Notificar UI de cambios relevantes
   try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { action: 'import', year: selectedYear } })); } catch {}
@@ -4303,22 +4540,36 @@ export default function Configuration() {
         <CardHeader>
           <CardTitle className="flex items-center">
             <Upload className="w-5 h-5 mr-2" />
-            {translate('configBulkTasksEvaluationsTitle') || 'Bulk upload: Tasks and Evaluations'}
+            {t('configBulkActivitiesTitle', 'Carga masiva: Actividades')}
           </CardTitle>
         </CardHeader>
         <CardContent>
       <div className="p-4 border rounded-lg flex flex-col h-full">
             <p className="text-sm text-muted-foreground mb-3">
-              {translate('configBulkTasksEvaluationsDesc') || 'Use Excel to create tasks or evaluations by course/section. “test” is considered an evaluation.'}
+              {t('configBulkActivitiesDesc', 'Crea actividades (tareas y evaluaciones) por curso y sección desde Excel.')}
             </p>
             <input type="file" accept=".xlsx,.xls" onChange={handleBulkTasksEvaluationsUpload} className="hidden" id="excel-tasksevals-file" />
+            {/* Nueva importación de notas */}
+            <input type="file" accept=".xlsx,.xls" onChange={handleBulkGradesUpload} className="hidden" id="excel-grades-file" />
             <div className="mt-auto">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
-                <Button onClick={downloadTasksEvaluationsTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
-                <Download className="w-4 h-4 mr-2" /> {translate('configDownloadTemplate') || 'Download template'}
+                <Button onClick={downloadGradesTemplate} variant="outline" className="h-11 border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-500 dark:text-amber-300 dark:hover:bg-amber-900/40 dark:hover:text-amber-200" title="Descargar Plantilla">
+                  <Download className="w-4 h-4 mr-2" /> Descargar Plantilla
                 </Button>
-                <Button onClick={() => document.getElementById('excel-tasksevals-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
-                <Upload className="w-4 h-4 mr-2" /> {translate('configUploadTasksEvaluationsExcel') || 'Upload tasks/evaluations Excel'}
+                <Button onClick={() => document.getElementById('excel-grades-file')?.click()} variant="outline" className="h-11 border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800 dark:border-green-500 dark:text-green-300 dark:hover:bg-green-900/40 dark:hover:text-green-200" title="Subir Actividades">
+                  <Upload className="w-4 h-4 mr-2" /> Subir Actividades
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+                <Button onClick={exportStudentAssignmentsExcel} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200" title="Descarga Asignaciones">
+                  <Download className="w-4 h-4 mr-2" /> Descarga Asignaciones
+                </Button>
+                <Button
+                  onClick={() => setShowConfirmDeleteActivities(true)}
+                  variant="outline"
+                  className="h-11 border-red-300 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-500 dark:text-red-300 dark:hover:bg-red-900/40 dark:hover:text-red-200"
+                >
+                  Borrar Actividades
                 </Button>
               </div>
             </div>
@@ -4331,13 +4582,13 @@ export default function Configuration() {
         <CardHeader>
           <CardTitle className="flex items-center">
             <Upload className="w-5 h-5 mr-2" />
-            {translate('configBulkAttendanceTitle') || 'Bulk upload: Attendance'}
+            {t('configBulkAttendanceTitle', 'Carga masiva: Asistencia')}
           </CardTitle>
         </CardHeader>
         <CardContent>
       <div className="p-4 border rounded-lg flex flex-col h-full">
             <p className="text-sm text-muted-foreground mb-3">
-              {translate('configBulkAttendanceDesc') || 'Record attendance by student, date and section. States: present, absent, tardy.'}
+              {t('configBulkAttendanceDesc', 'Registra asistencia por alumno, fecha y sección. Estados: presente, ausente, atraso.')}
             </p>
             <input type="file" accept=".csv,.xlsx,.xls" onChange={handleBulkAttendanceUpload} className="hidden" id="excel-attendance-file" />
             {/* Progreso de importación de asistencia */}
@@ -4387,21 +4638,93 @@ export default function Configuration() {
               </DialogContent>
             </Dialog>
             <div className="mt-auto">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 mt-8">
-                <Button onClick={downloadAttendanceTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
-                  <Download className="w-4 h-4 mr-2" /> {t('configDownloadTemplateShort','Download')}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+                <Button onClick={downloadAttendanceTemplate} variant="outline" className="h-11 border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800 dark:border-amber-500 dark:text-amber-300 dark:hover:bg-amber-900/40 dark:hover:text-amber-200">
+                  <Download className="w-4 h-4 mr-2" /> {'Descargar Plantilla'}
                 </Button>
-                <Button onClick={() => document.getElementById('excel-attendance-file')?.click()} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
-                  <Upload className="w-4 h-4 mr-2" /> {t('configUploadAttendanceShort','Upload CSV/XLSX')}
+                <Button onClick={() => document.getElementById('excel-attendance-file')?.click()} variant="outline" className="h-11 border-green-300 text-green-700 hover:bg-green-50 hover:text-green-800 dark:border-green-500 dark:text-green-300 dark:hover:bg-green-900/40 dark:hover:text-green-200">
+                  <Upload className="w-4 h-4 mr-2" /> {'Subir Asistencia'}
                 </Button>
-                <Button onClick={downloadAttendanceStudentsTemplate} variant="outline" className="h-11 border-indigo-300 text-indigo-700 hover:bg-indigo-50 hover:text-indigo-800 dark:border-indigo-500 dark:text-indigo-300 dark:hover:bg-indigo-900/40 dark:hover:text-indigo-200">
-                  <Download className="w-4 h-4 mr-2" /> {t('configDownloadStudentsTemplate','Download Students')}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+                <Button onClick={downloadAttendanceStudentsTemplate} variant="outline" className="h-11 border-blue-300 text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-500 dark:text-blue-300 dark:hover:bg-blue-900/40 dark:hover:text-blue-200">
+                  <Download className="w-4 h-4 mr-2" /> {t('configDownloadStudentsTemplate','Descargar Estudiantes')}
+                </Button>
+                <Button
+                  onClick={() => setShowConfirmDeleteAttendance(true)}
+                  variant="outline"
+                  className="h-11 border-red-300 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-500 dark:text-red-300 dark:hover:bg-red-900/40 dark:hover:text-red-200"
+                >
+                  Borrar Asistencia
                 </Button>
               </div>
             </div>
           </div>
         </CardContent>
       </Card>
+
+  {/* Dialogo de confirmación: Borrar Actividades */}
+  <Dialog open={showConfirmDeleteActivities} onOpenChange={setShowConfirmDeleteActivities}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>{t('confirmDeleteActivitiesTitle','Borrar Actividades')}</DialogTitle>
+      </DialogHeader>
+      <p className="text-sm text-muted-foreground">{t('confirmDeleteActivitiesDesc', 'Se eliminarán todas las actividades (tareas y evaluaciones) y notas del año seleccionado. Esta acción no se puede deshacer.')}</p>
+      <div className="flex justify-end gap-2 mt-2">
+        <Button variant="outline" onClick={() => setShowConfirmDeleteActivities(false)}>{t('cancel','Cancelar')}</Button>
+        <Button
+          variant="destructive"
+          onClick={() => {
+            try {
+              localStorage.removeItem('smart-student-tasks');
+              localStorage.removeItem('smart-student-evaluations');
+              try { LocalStorageManager.clearTestGradesForYear(selectedYear); } catch {}
+              try {
+                const key = LocalStorageManager.keyForTestGrades(selectedYear);
+                window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify([]) }));
+              } catch {}
+              toast({ title: t('deleted','Eliminado'), description: t('activitiesDeleted','Actividades y notas eliminadas del año seleccionado.') });
+            } catch (e) {
+              toast({ title: t('error','Error'), description: t('couldNotDelete','No se pudieron borrar los datos'), variant: 'destructive' });
+            } finally {
+              setShowConfirmDeleteActivities(false);
+            }
+          }}
+        >
+          {t('delete','Eliminar')}
+        </Button>
+      </div>
+    </DialogContent>
+  </Dialog>
+
+  {/* Dialogo de confirmación: Borrar Asistencia */}
+  <Dialog open={showConfirmDeleteAttendance} onOpenChange={setShowConfirmDeleteAttendance}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>{t('confirmDeleteAttendanceTitle','Borrar Asistencia')}</DialogTitle>
+      </DialogHeader>
+      <p className="text-sm text-muted-foreground">{t('confirmDeleteAttendanceDesc','Se eliminará la asistencia del año seleccionado. Esta acción no se puede deshacer.')}</p>
+      <div className="flex justify-end gap-2 mt-2">
+        <Button variant="outline" onClick={() => setShowConfirmDeleteAttendance(false)}>{t('cancel','Cancelar')}</Button>
+        <Button
+          variant="destructive"
+          onClick={() => {
+            try {
+              LocalStorageManager.clearAttendanceForYear(selectedYear);
+              try { window.dispatchEvent(new CustomEvent('attendanceChanged', { detail: { action: 'clear', year: selectedYear } })); } catch {}
+              toast({ title: t('deleted','Eliminado'), description: t('attendanceDeleted','Asistencia eliminada del año seleccionado.') });
+            } catch (e) {
+              toast({ title: t('error','Error'), description: t('couldNotDelete','No se pudo borrar la asistencia'), variant: 'destructive' });
+            } finally {
+              setShowConfirmDeleteAttendance(false);
+            }
+          }}
+        >
+          {t('delete','Eliminar')}
+        </Button>
+      </div>
+    </DialogContent>
+  </Dialog>
   </div>
 
   {/* Todos los Usuarios del Sistema (ubicado al final) */}

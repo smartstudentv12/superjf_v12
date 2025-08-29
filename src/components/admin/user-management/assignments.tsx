@@ -56,6 +56,8 @@ export default function Assignments() {
   const [selectedSubjectName, setSelectedSubjectName] = useState('');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
 
+  // Export de asignaciones trasladado a Configuración > Carga masiva.
+
   // Inicializar años y año seleccionado (preferir admin-selected-year; fallback 2025)
   useEffect(() => {
     try {
@@ -236,7 +238,7 @@ export default function Assignments() {
             {translate('userManagementAssignmentsDesc') || 'Gestiona las asignaciones de profesores por curso, sección y asignatura'}
           </p>
         </div>
-        {/* Año */}
+  {/* Año (descarga removida; ahora en Configuración) */}
         <div className="flex items-center gap-2">
           <Label className="text-xs opacity-80">{translate('calendarYear') || 'Año'}</Label>
           <Select value={String(selectedYear)} onValueChange={(v) => setSelectedYear(Number(v))}>

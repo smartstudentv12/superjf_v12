@@ -80,6 +80,11 @@ export default function GradesPage() {
   const COLOR = 'indigo' as const;
   // Tick para forzar recomputar memos basados en localStorage
   const [refreshTick, setRefreshTick] = useState(0);
+  // Año global (sin selector visual aún): sincronizado con admin-selected-year
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('admin-selected-year') || '');
+    return Number.isFinite(saved) && saved > 0 ? saved : new Date().getFullYear();
+  });
 
   // Helper: convierte a ISO de forma segura evitando RangeError cuando la fecha es inválida
   const toIso = (val: any): string => {
@@ -96,6 +101,31 @@ export default function GradesPage() {
         if (isFinite(d.getTime())) return d.toISOString();
         // 2) Si es string numérico, parsear como número (timestamp)
         const num = Number(val);
+                {/* Filtro global de Año */}
+                <div className="mt-2 flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">{tr('year','Año')}</span>
+                  <select
+                    className="text-sm border rounded px-2 py-1 bg-background"
+                    value={selectedYear}
+                    onChange={(e) => {
+                      try {
+                        const y = Number(e.target.value);
+                        if (Number.isFinite(y)) {
+                          localStorage.setItem('admin-selected-year', String(y));
+                          setSelectedYear(y);
+                          // Notificar a listeners que dependen del año
+                          window.dispatchEvent(new StorageEvent('storage', { key: 'admin-selected-year', newValue: String(y) }));
+                        }
+                      } catch {}
+                    }}
+                  >
+                    {(() => {
+                      const years = (function(){ try { const { LocalStorageManager } = require('@/lib/education-utils'); return LocalStorageManager.listYears(); } catch { return [selectedYear]; } })();
+                      const all = Array.from(new Set([ ...years, selectedYear ])).sort();
+                      return all.map((y:number) => <option key={`y-${y}`} value={y}>{y}</option>);
+                    })()}
+                  </select>
+                </div>
         if (isFinite(num)) {
           d = new Date(num);
           if (isFinite(d.getTime())) return d.toISOString();
@@ -155,20 +185,27 @@ export default function GradesPage() {
 
   // Carga inicial
   useEffect(() => {
+    const { LocalStorageManager } = require('@/lib/education-utils');
+    // Cargar año actual desde admin-selected-year (si cambia en otra pestaña)
+    try {
+      const saved = Number(localStorage.getItem('admin-selected-year') || '');
+      if (Number.isFinite(saved) && saved > 0 && saved !== selectedYear) setSelectedYear(saved);
+    } catch {}
     // Cargar y limpiar cualquier nota de demostración (testId que comienza con 'demo-')
-    const loaded = loadJson<TestGrade[]>('smart-student-test-grades', []);
+    const loaded = LocalStorageManager.getTestGradesForYear(selectedYear) as TestGrade[];
     const cleaned = Array.isArray(loaded)
       ? loaded.filter(g => !String(g?.testId || '').startsWith('demo-'))
       : [];
     if (cleaned.length !== loaded.length) {
       try {
-        localStorage.setItem('smart-student-test-grades', JSON.stringify(cleaned));
-        // Notificar a otros listeners en la app
-        try { window.dispatchEvent(new StorageEvent('storage', { key: 'smart-student-test-grades', newValue: JSON.stringify(cleaned) })); } catch {}
+        LocalStorageManager.setTestGradesForYear(selectedYear, cleaned, { preferSession: true });
+        // Notificar a otros listeners en la app (clave segmentada por año)
+        const key = LocalStorageManager.keyForTestGrades(selectedYear);
+        try { window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(cleaned) })); } catch {}
       } catch {}
     }
     setGrades(cleaned);
-    setCourses(loadJson<Course[]>('smart-student-courses', []));
+    setCourses(loadJson<Course[]>('smart-student-courses', [])); // catálogo global (compatible)
     setSections(loadJson<Section[]>('smart-student-sections', []));
     setSubjects(loadJson<Subject[]>('smart-student-subjects', []));
     // Datos reales de Gestión de Usuarios (admin): usuarios + asignaciones estudiantes
@@ -182,11 +219,23 @@ export default function GradesPage() {
     syncTaskGrades();
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === 'smart-student-test-grades' && e.newValue) {
+      const { LocalStorageManager } = require('@/lib/education-utils');
+      const gradesKey = LocalStorageManager.keyForTestGrades(selectedYear);
+      if (e.key === gradesKey && e.newValue) {
         try { setGrades(JSON.parse(e.newValue)); } catch {}
         // Recalcular pendientes ya que puede que una tarea quede calificada
         loadPendingTasks();
         setRefreshTick(t => t + 1);
+      }
+      if (e.key === 'admin-selected-year' && e.newValue) {
+        const y = Number(e.newValue);
+        if (Number.isFinite(y) && y > 0) {
+          setSelectedYear(y);
+          try { const arr = LocalStorageManager.getTestGradesForYear(y) as TestGrade[]; setGrades(arr); } catch { setGrades([]); }
+          // Al cambiar año, recargar pendientes en el nuevo contexto
+          loadPendingTasks();
+          setRefreshTick(t => t + 1);
+        }
       }
       // Escuchar cambios en comentarios de tareas para sincronizar calificaciones
       if (e.key === 'smart-student-task-comments') {
@@ -249,11 +298,12 @@ export default function GradesPage() {
   const syncTaskGrades = () => {
     try {
       console.log('🔄 Sincronizando calificaciones de tareas...');
+      const { LocalStorageManager } = require('@/lib/education-utils');
       
       // Cargar datos necesarios
   const tasks = JSON.parse(localStorage.getItem('smart-student-tasks') || '[]');
       const comments = JSON.parse(localStorage.getItem('smart-student-task-comments') || '[]');
-      const currentGrades = JSON.parse(localStorage.getItem('smart-student-test-grades') || '[]');
+  const currentGrades: TestGrade[] = LocalStorageManager.getTestGradesForYear(selectedYear) as TestGrade[];
       const users = JSON.parse(localStorage.getItem('smart-student-users') || '[]');
       const subjects = JSON.parse(localStorage.getItem('smart-student-subjects') || '[]');
       const studentAssignments = JSON.parse(localStorage.getItem('smart-student-student-assignments') || '[]');
@@ -718,13 +768,11 @@ export default function GradesPage() {
       const removed = beforeCleanup - updatedGrades.length;
 
       if (newGrades.length > 0 || replacements > 0 || removed > 0) {
-        localStorage.setItem('smart-student-test-grades', JSON.stringify(updatedGrades));
+        LocalStorageManager.setTestGradesForYear(selectedYear, updatedGrades, { preferSession: true });
         setGrades(updatedGrades);
-        // Emitir evento para sincronizar otras partes de la app
-        window.dispatchEvent(new StorageEvent('storage', { 
-          key: 'smart-student-test-grades', 
-          newValue: JSON.stringify(updatedGrades) 
-        }));
+        // Emitir evento para sincronizar otras partes de la app (clave por año)
+        const key = LocalStorageManager.keyForTestGrades(selectedYear);
+        window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(updatedGrades) }));
         // Notificar a sistema de notificaciones para reflejar cambios inmediatos
         try { window.dispatchEvent(new CustomEvent('taskNotificationsUpdated', { detail: { reason: 'gradesSynced', count: newGrades.length, removed } })); } catch {}
         console.log(`🎯 Sincronizadas ${newGrades.length} nuevas calificaciones, ${replacements} actualizaciones, ${removed} eliminadas`);
@@ -830,7 +878,7 @@ export default function GradesPage() {
         } catch {}
         return acc;
       })();
-      const testsAsTasks: Task[] = Array.isArray(testsRaw) ? testsRaw.map((t: any) => ({
+  const testsAsTasks: Task[] = Array.isArray(testsRaw) ? testsRaw.map((t: any) => ({
         id: String(t.id || ''),
         title: String(t.title || 'Prueba'),
         description: String(t.description || ''),
@@ -850,7 +898,9 @@ export default function GradesPage() {
         taskType: 'prueba',
         topic: String(t.topic || t.title || ''),
       })) : [];
-      const existingGrades = loadJson<TestGrade[]>('smart-student-test-grades', []);
+  // Cargar notas ya registradas por año (per-year)
+  const { LocalStorageManager } = require('@/lib/education-utils');
+  const existingGrades = (LocalStorageManager.getTestGradesForYear(selectedYear) as TestGrade[]) || [];
       const sectionsLS: any[] = loadJson<any[]>('smart-student-sections', []);
       const assignsLS: any[] = loadJson<any[]>('smart-student-student-assignments', []);
       const coursesLS: any[] = loadJson<any[]>('smart-student-courses', []);
@@ -1745,7 +1795,8 @@ export default function GradesPage() {
         } catch {}
         return acc;
       })();
-  const grades = JSON.parse(localStorage.getItem('smart-student-test-grades') || '[]');
+  const { LocalStorageManager } = require('@/lib/education-utils');
+  const grades = (LocalStorageManager.getTestGradesForYear(selectedYear) as TestGrade[]) || [];
       
   // Combinar tareas y evaluaciones
   const allTasks = [

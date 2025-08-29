@@ -1638,11 +1638,14 @@ type TestGrade = {
 }
 
 function upsertTestGrade(input: { testId: string; studentId: string; studentName: string; score: number; courseId: string | null; sectionId: string | null; subjectId: string | null; title?: string }) {
-  const key = 'smart-student-test-grades'
-  const id = `${input.testId}-${input.studentId}`
   try {
-    const list: TestGrade[] = JSON.parse(localStorage.getItem(key) || '[]')
-    const idx = list.findIndex(g => g.id === id)
+    const { LocalStorageManager } = require('@/lib/education-utils');
+    const saved = Number(localStorage.getItem('admin-selected-year') || '');
+    const year = Number.isFinite(saved) && saved > 0 ? saved : new Date().getFullYear();
+    const key = LocalStorageManager.keyForTestGrades(year);
+    const id = `${input.testId}-${input.studentId}`;
+    const list: TestGrade[] = Array.isArray(LocalStorageManager.getTestGradesForYear(year)) ? LocalStorageManager.getTestGradesForYear(year) : [];
+    const idx = list.findIndex(g => g.id === id);
     const rec: TestGrade = {
       id,
       testId: input.testId,
@@ -1654,12 +1657,13 @@ function upsertTestGrade(input: { testId: string; studentId: string; studentName
       subjectId: input.subjectId,
       title: input.title,
       gradedAt: Date.now(),
-    }
-    if (idx >= 0) list[idx] = rec; else list.push(rec)
-    localStorage.setItem(key, JSON.stringify(list))
+    };
+    if (idx >= 0) list[idx] = rec; else list.push(rec);
+    // Prefer session to save quota during heavy imports from OCR
+    LocalStorageManager.setTestGradesForYear(year, list, { preferSession: true });
     try { window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(list) })) } catch {}
   } catch (e) {
-    console.warn('[TestReview] upsertTestGrade error:', e)
+    console.warn('[TestReview] upsertTestGrade error:', e);
   }
 }
 

@@ -431,13 +431,16 @@ export default function PruebasPage() {
 								window.dispatchEvent(new StorageEvent('storage', { key: rkey, newValue: '[]' }))
 							} catch {}
 							try {
-								const gkey = 'smart-student-test-grades'
-								const raw = localStorage.getItem(gkey)
+								const { LocalStorageManager } = require('@/lib/education-utils')
+								const saved = Number(localStorage.getItem('admin-selected-year') || '')
+								const year = Number.isFinite(saved) && saved > 0 ? saved : new Date().getFullYear()
+								const key = LocalStorageManager.keyForTestGrades(year)
+								const raw = localStorage.getItem(key) || localStorage.getItem('smart-student-test-grades')
 								if (raw) {
 									const arr = JSON.parse(raw)
 									const filtered = Array.isArray(arr) ? arr.filter((g: any) => g?.testId !== deleteTarget.id) : []
-									localStorage.setItem(gkey, JSON.stringify(filtered))
-									window.dispatchEvent(new StorageEvent('storage', { key: gkey, newValue: JSON.stringify(filtered) }))
+									LocalStorageManager.setTestGradesForYear(year, filtered, { preferSession: true })
+									window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(filtered) }))
 								}
 							} catch {}
 							setDeleteOpen(false)

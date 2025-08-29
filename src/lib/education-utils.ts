@@ -88,6 +88,7 @@ export class LocalStorageManager {
     STUDENTS: 'smart-student-students',
     TEACHERS: 'smart-student-teachers',
     ASSIGNMENTS: 'smart-student-assignments',
+  TEST_GRADES: 'smart-student-test-grades',
   ATTENDANCE: 'smart-student-attendance',
     CONFIG: 'smart-student-config',
     TEACHER_ASSIGNMENTS: 'smart-student-teacher-assignments',
@@ -248,6 +249,11 @@ export class LocalStorageManager {
   private static keyWithYear(baseKey: string, year?: number): string {
     const y = this.yearToString(year);
     return y ? `${baseKey}-${y}` : baseKey;
+  }
+
+  // Public key builder for external listeners (e.g., window.storage events)
+  static keyForTestGrades(year: number): string {
+    return this.keyWithYear(this.KEYS.TEST_GRADES, year);
   }
 
   // Discover existing years from known keys
@@ -927,6 +933,35 @@ export class LocalStorageManager {
       }
       toRemove.forEach(k => this.removeLargeItem(k));
     } catch {}
+  }
+
+  // ===== Test grades (per-year, chunked) =====
+  static getTestGradesForYear(year: number): any[] {
+    try {
+      const key = this.keyWithYear(this.KEYS.TEST_GRADES, year);
+      const raw = this.getLargeItem(key);
+      if (raw) {
+        try { const arr = JSON.parse(raw); return Array.isArray(arr) ? arr : []; } catch { return []; }
+      }
+      // Fallback: legacy global key
+      try {
+        const legacy = this.getLargeItem(this.KEYS.TEST_GRADES) ?? localStorage.getItem(this.KEYS.TEST_GRADES);
+        const arr = legacy ? JSON.parse(legacy) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch { return []; }
+    } catch { return []; }
+  }
+
+  static setTestGradesForYear(year: number, grades: any[], options?: { preferSession?: boolean }) {
+    const key = this.keyWithYear(this.KEYS.TEST_GRADES, year);
+    const value = JSON.stringify(Array.isArray(grades) ? grades : []);
+    if (options?.preferSession) this.setLargeItemPreferSession(key, value);
+    else this.setLargeItem(key, value);
+  }
+
+  static clearTestGradesForYear(year: number) {
+    const key = this.keyWithYear(this.KEYS.TEST_GRADES, year);
+    this.removeLargeItem(key);
   }
 
   // Resumen anual de asistencia (fallback pequeño)
